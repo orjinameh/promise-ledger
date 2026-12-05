@@ -1,5 +1,6 @@
 {
   "/api/promises/route": "app/api/promises/route.js",
+  "/_not-found/page": "app/_not-found/page.js",
   "/api/ledger/route": "app/api/ledger/route.js",
   "/page": "app/page.js"
 }
