@@ -1,0 +1,23 @@
+# Heartbeat. Calls your deployed /api/tick on a schedule.
+# Add two repository secrets: TICK_URL (e.g. https://your-app.vercel.app/api/tick) and TICK_SECRET.
+#
+# Honest limits: GitHub runs scheduled workflows at best every 5 minutes, and it can start
+# them late when it is busy. For precision to the minute, point a dedicated scheduler
+# (for example cron-job.org) at the same URL as well. The engine records lateness either way.
+name: tick
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch: {}
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call the tick endpoint
+        env:
+          TICK_URL: ${{ secrets.TICK_URL }}
+          TICK_SECRET: ${{ secrets.TICK_SECRET }}
+        run: |
+          code=$(curl -sS -o response.json -w '%{http_code}' --max-time 55 -X POST "$TICK_URL" -H "x-tick-secret: $TICK_SECRET")
+          cat response.json; echo
+          test "$code" = "200"

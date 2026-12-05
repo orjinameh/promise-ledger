@@ -1,0 +1,21 @@
+{
+  "name": "promise-ledger",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "An agent that makes promises, writes its own wake-ups, and keeps a tamper-evident ledger of whether it kept them.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "test": "node --env-file=.env --test \"test/*.test.js\"",
+    "live-check": "node --env-file=.env scripts/live-check.js",
+    "preview": "node --env-file=.env scripts/preview-server.js"
+  },
+  "dependencies": {
+    "mongodb": "^6.22.0",
+    "next": "^15.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}
