@@ -5,14 +5,15 @@ This is a working note, not the final README. The README gets written after all 
 ## 1. Install and configure
 ```
 npm install
-cp .env.example .env     # then fill in OTARI_API_KEY, MONGODB_URI, TICK_SECRET, ESCROW_SECRET
+cp .env.example .env     # then fill in OTARI_API_KEY, MONGODB_URI, TICK_SECRET, ESCROW_SECRET, ADMIN_SECRET
 ```
+`ADMIN_SECRET` (32+ characters, same way) turns on the wishlist: when the agent turns a promise down, the person can agree to log it, sealed, so only you can read it at `/admin.html` or with `curl https://YOUR-APP/api/admin/wishes -H "Authorization: Bearer $ADMIN_SECRET"`.
 `ESCROW_SECRET` is what lets the server hold a key for one promise (generate with `openssl rand -base64 48`).
 Leave it empty and only the demo outbox works, because real tools need a key held by the server to act while the tab is closed.
 In Atlas, allow your IP under Network Access (or 0.0.0.0/0 for the demo).
 
 ## 2. If you ran an earlier version against Atlas
-Drop the collections `ledger`, `commitments`, `wakeups`, `inbox`, `outbox` and `grants` (or point `MONGODB_DB` at a new name).
+Drop the collections `ledger`, `commitments`, `wakeups`, `inbox`, `outbox`, `grants` and `wishes` (or point `MONGODB_DB` at a new name).
 Ledgers are now one private chain per visitor, so old entries will not verify and the old unique index is replaced.
 
 ## 2b. Check each piece, in this order
@@ -26,7 +27,7 @@ npm run dev              # the real app on http://localhost:3000
 
 ## 3. Put a long promise on the ledger (it will fire during judging)
 ```
-node --env-file=.env scripts/seed.js "Demo: send lecturer@example.edu the project draft in 5 days unless he has replied."
+node --env-file=.env scripts/seed.js "Demo: send lecturer@example.edu the project draft in 5 days."
 ```
 
 ## 4. Trigger the heartbeat yourself while testing

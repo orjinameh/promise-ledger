@@ -210,3 +210,5 @@ dialog.connect { max-height: calc(100vh - 2rem); overflow-y: auto; }
 dialog.connect h2 { margin-top: 0; }
 details.testing { border-top: 1px dashed var(--ink-soft); padding-top: .5rem; }
 details.testing summary { cursor: pointer; color: var(--ink-soft); }
+.wish { margin-top: .75rem; padding: .5rem .75rem; border-left: 3px solid var(--ink); font-size: .95em; }
+.wish p { margin: .4rem 0; }

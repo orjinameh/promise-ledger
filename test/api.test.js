@@ -95,20 +95,6 @@ test('/tick with the right secret fires a due promise, and Bearer auth works too
   assert.equal(ctx.mail.outbox.length, 1);
 });
 
-test('POST /inbox stores a reply and validates the sender', async () => {
-  const { h, ctx, clock } = setup();
-  await h.createPromise(post('/p', { text: 'x' }));
-  assert.equal((await h.receiveReply(post('/api/inbox', { from: 'lecturer@example.edu', text: 'got it' }))).status, 201);
-  clock.t = T0 + 5 * MIN;
-  await h.tick(post('/t', {}, { 'x-tick-secret': 's3cret' }));
-  clock.t = T0 + 10 * MIN;
-  await h.tick(post('/t', {}, { 'x-tick-secret': 's3cret' }));
-  // The stub agent here always says execute at the deadline, so this test only proves the
-  // inbox route stores replies; the drop-on-reply rule is tested against the real agent.
-  assert.equal(ctx.mail.inbox.length, 1);
-  assert.equal((await h.receiveReply(post('/i', { text: 'no sender' }))).status, 400);
-});
-
 test('GET /promises lists newest first with wake-ups; GET /ledger verifies the chain and totals tokens', async () => {
   const { h, clock } = setup();
   await h.createPromise(post('/p', { text: 'first' }));
@@ -129,10 +115,9 @@ test('owner routes need a valid visitor key', async () => {
   assert.equal((await h.createPromise(post('/p', { text: 'x' }, { 'x-owner': 'too-short' }))).status, 401);
   assert.equal((await h.listPromises(new Request('http://x/p'))).status, 401);
   assert.equal((await h.ledger(new Request('http://x/l'))).status, 401);
-  assert.equal((await h.receiveReply(bare('/i'))).status, 401);
 });
 
-test('visitors cannot see each other\'s promises, ledger, or replies', async () => {
+test('visitors cannot see each other\'s promises or ledger', async () => {
   const { h, ctx } = setup();
   const asB = { 'x-owner': OWNER_B };
   await h.createPromise(post('/p', { text: 'private to A' }));
@@ -140,12 +125,6 @@ test('visitors cannot see each other\'s promises, ledger, or replies', async () 
   assert.deepEqual(bList.promises, []);
   const bLedger = await (await h.ledger(get('/l', asB))).json();
   assert.deepEqual(bLedger.entries, []);
-  // B posting a reply from the lecturer must not count as a reply to A's promise.
-  await h.receiveReply(post('/i', { from: 'lecturer@example.edu', text: 'hi' }, asB));
-  const aPromise = (await ctx.store.listCommitments())[0];
-  assert.equal((await ctx.mail.facts(aPromise)).replyReceived, false);
-  await h.receiveReply(post('/i', { from: 'lecturer@example.edu', text: 'hi' }));
-  assert.equal((await ctx.mail.facts(aPromise)).replyReceived, true);
   // The owner hash never appears in responses.
   const aList = await (await h.listPromises(get('/p'))).text();
   assert.ok(!aList.includes('"owner"'));

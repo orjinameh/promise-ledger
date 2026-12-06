@@ -82,7 +82,7 @@ test('plan converts ISO times to milliseconds and carries token usage', async ()
   const p = await agent.plan({ text: 'email my lecturer the draft in 10 minutes unless he replied', now: T0 });
   assert.equal(p.dueAt, T0 + 10 * MIN);
   assert.deepEqual(p.wakePlan, [T0 + 5 * MIN]);
-  assert.equal(p.condition.from, 'lecturer@example.edu');
+  assert.equal(p.condition, null, 'the agent never makes a promise conditional on a reply it cannot see');
   assert.equal(p.usage.input, 100);
   assert.deepEqual(p.errors, []);
 });

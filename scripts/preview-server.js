@@ -39,13 +39,14 @@ const fakeModel = async (_url, init) => {
     const span = m ? Number(m[1]) * UNIT[m[2].toLowerCase()] : 2 * UNIT.minute;
     const to = (/[\w.+-]+@[\w-]+\.[\w.]+/.exec(text) || ['recipient@example.com'])[0];
     if (/flight|book|pay/i.test(text)) out = { cannot: 'None of my tools can book or pay for anything.' };
+    else if (/unless|replie/i.test(text)) out = { cannot: 'I cannot see anyone\'s inbox, so I cannot make a promise depend on a reply.' };
     else {
       const kind = /telegram/i.test(text) ? 'telegram_message' : /push|ntfy|phone/i.test(text) ? 'ntfy_push' : /demo|outbox|sandbox/i.test(text) ? 'sandbox_outbox' : /email|mail/i.test(text) ? 'resend_email' : 'sandbox_outbox';
       out = {
         title: text.length > 60 ? text.slice(0, 57) + '...' : text,
         dueInSeconds: span / 1000,
         wakeAfterSeconds: span > 30_000 ? [Math.floor(span / 2000)] : [],
-        condition: /unless|not replied/i.test(text) ? { kind: 'no_reply', from: to } : null,
+        condition: null,
         action: { kind, to, subject: 'As promised', body: 'Following up as promised.' },
         note: 'Scripted preview plan: one check at the halfway point, then act at the deadline.',
       };
@@ -64,12 +65,13 @@ const llm = createLlm({ baseUrl: 'https://preview.invalid/v1', apiKey: 'preview'
 const ESCROW = process.env.ESCROW_SECRET || 'preview-escrow-secret-preview-escrow-secret';
 const agent = createAgent({ llm, mail, store, escrowSecret: ESCROW, fetchImpl: fakeNet, timezone: 'UTC' });
 
-const ctx = { store, mail, agent, now, config: { tickSecret: SECRET, maxPromisesPerHour: 1000, escrowSecret: ESCROW } };
+const ctx = { store, mail, agent, now, config: { tickSecret: SECRET, maxPromisesPerHour: 1000, escrowSecret: ESCROW, adminSecret: 'preview-admin-secret-preview-admin-secret' } };
 const h = makeHandlers(async () => ctx);
 
 const staticFiles = {
   '/ledger.js': ['public/ledger.js', 'text/javascript; charset=utf-8'],
   '/globals.css': ['app/globals.css', 'text/css; charset=utf-8'],
+  '/admin.html': ['public/admin.html', 'text/html; charset=utf-8'],
 };
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Promise ledger (preview)</title><link rel="stylesheet" href="/globals.css"></head><body><div id="app"><noscript>This page needs JavaScript to show the ledger.</noscript></div><script src="/ledger.js"></script></body></html>`;
@@ -112,7 +114,8 @@ const server = http.createServer(async (req, res) => {
     if (setup && req.method === 'POST') return send(res, await h.setup(await toRequest(req), decodeURIComponent(setup[1])));
     if (url.pathname === '/api/ledger') return send(res, await h.ledger(await toRequest(req)));
     if (url.pathname === '/api/showcase') return send(res, await h.showcase());
-    if (url.pathname === '/api/inbox' && req.method === 'POST') return send(res, await h.receiveReply(await toRequest(req)));
+    if (url.pathname === '/api/wishes' && req.method === 'POST') return send(res, await h.logWish(await toRequest(req)));
+    if (url.pathname === '/api/admin/wishes') return send(res, await h.adminWishes(await toRequest(req)));
     res.writeHead(404).end('not found');
   } catch (err) {
     res.writeHead(500, { 'content-type': 'application/json' });
@@ -120,7 +123,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-await createCommitment(store, agent, { text: 'Demo: send prof@example.edu the project draft in 2 days unless he has replied.', now: now(), owner: 'showcase' });
+await createCommitment(store, agent, { text: 'Demo: send prof@example.edu the project draft in 2 days.', now: now(), owner: 'showcase' });
 
 // The heartbeat: in production an external scheduler POSTs /api/tick. Here we do it ourselves.
 setInterval(() => {

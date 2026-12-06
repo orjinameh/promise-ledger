@@ -111,7 +111,9 @@
       var msg = (body && body.error) || 'The server answered with HTTP ' + res.status + '.';
       if (body && body.errors && body.errors.length) msg += ' ' + body.errors.join(' ');
       if (body && body.detail) msg += ' (' + body.detail + ')';
-      throw new Error(msg);
+      var failure = new Error(msg);
+      failure.body = body;
+      throw failure;
     }
     return body;
   }
@@ -135,15 +137,33 @@
   }
 
   /* ---------- static parts, built once so typing is never interrupted ---------- */
-  var input = h('textarea', { id: 'promise-text', rows: '2', maxlength: '500', placeholder: 'Email my lecturer the draft in 2 minutes unless he has already replied.' });
-  input.addEventListener('input', function () { formError.hidden = true; });
+  var input = h('textarea', { id: 'promise-text', rows: '2', maxlength: '500', placeholder: 'Message me on Telegram in 2 minutes to submit my draft.' });
+  input.addEventListener('input', function () { formError.hidden = true; wishBox.hidden = true; });
   var makeBtn = h('button', { type: 'submit' }, 'Make this promise');
   var formError = h('div', { class: 'alert', role: 'alert', hidden: true });
+  var wishText = '', wishReason = '';
+  var wishMsg = h('p', { class: 'hint', role: 'status' });
+  var wishYes = h('button', { class: 'quiet small', type: 'button' }, 'Yes, log this request');
+  var wishNo = h('button', { class: 'quiet small', type: 'button' }, 'No thanks');
+  var wishBox = h('div', { class: 'wish', hidden: true },
+    h('strong', null, 'Help the builder fix this?'),
+    h('p', null, 'I can log this request so the builder can see what people ask for that I cannot do yet, and add it as a feature. It is stored encrypted, only the builder can read it, and it is not linked to you. Only your request and my reason are sent.'),
+    h('div', { class: 'key-actions' }, wishYes, wishNo), wishMsg);
+  wishYes.addEventListener('click', async function () {
+    wishYes.disabled = true; wishNo.disabled = true;
+    try {
+      await api('/api/wishes', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: wishText, reason: wishReason }) });
+      wishMsg.textContent = 'Logged. Thank you.';
+      wishYes.hidden = true; wishNo.hidden = true;
+    } catch (e) { wishMsg.textContent = e.message; wishYes.disabled = false; wishNo.disabled = false; }
+  });
+  wishNo.addEventListener('click', function () { wishBox.hidden = true; });
   var form = h('form', { class: 'make', onsubmit: onMake },
     h('label', { for: 'promise-text' }, 'What should the agent promise?'),
     h('div', { class: 'make-row' }, input, makeBtn),
     h('p', { class: 'hint' }, 'The agent reads this, picks its own tool and its own times to check back, and acts at the deadline with this page closed. If it cannot do what you ask, it says so instead of promising.'),
-    formError
+    formError,
+    wishBox
   );
 
   var banner = h('div', { class: 'preview-banner', hidden: true }, 'Preview mode: a scripted stand-in plays the model and tool servers. Nothing is sent anywhere and the clock can be skipped forward.');
@@ -324,7 +344,7 @@
     ev.preventDefault();
     var text = input.value.trim();
     formError.hidden = true;
-    if (!text) { showFormError('Type a promise first, for example: "Email my lecturer the draft in 2 minutes unless he replies."'); return; }
+    if (!text) { showFormError('Type a promise first, for example: "Message me on Telegram in 2 minutes to submit my draft."'); return; }
     state.busy = true; makeBtn.disabled = true; makeBtn.textContent = 'Planning';
     try {
       var out = await api('/api/promises', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: text }) });
@@ -334,23 +354,16 @@
       if (out.commitment.status === 'needs_setup') openConnect(out.commitment);
     } catch (err) {
       showFormError(err.message);
+      if (err.body && err.body.cannot && err.body.wishlist) {
+        wishText = text; wishReason = err.body.reason || '';
+        wishMsg.textContent = ''; wishYes.hidden = false; wishNo.hidden = false; wishYes.disabled = false; wishNo.disabled = false;
+        wishBox.hidden = false;
+      }
     } finally {
       state.busy = false; makeBtn.disabled = false; makeBtn.textContent = 'Make this promise';
     }
   }
   function showFormError(msg) { formError.textContent = msg; formError.hidden = false; }
-
-  var replied = {};
-  async function onReply(from, p) {
-    try {
-      await api('/api/inbox', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from: from, text: 'Got it, thanks.' }) });
-      var next = (p.wakeups || []).filter(function (w) { return w.status !== 'done'; }).sort(function (a, b) { return a.wakeAt - b.wakeAt; })[0];
-      replied[p.id] = next
-        ? 'Simulated reply recorded at ' + clock(now()) + '. The agent looks again at ' + clock(next.wakeAt) + ' and should drop the promise then.'
-        : 'Simulated reply recorded. The agent will see it the next time it wakes up.';
-      await refresh();
-    } catch (err) { state.error = err.message; render(); }
-  }
 
   async function onVerify() {
     verifyBtn.disabled = true; verifyResult.className = 'verify-result'; verifyResult.textContent = 'Checking';
@@ -473,7 +486,6 @@
     var log = state.entries.filter(function (e) { return e.commitmentId === p.id; });
     var receipt = log.filter(function (e) { return e.type === 'receipt'; })[0];
     var wk = (p.wakeups || []).slice().sort(function (a, b) { return a.wakeAt - b.wakeAt; });
-    var from = p.condition && p.condition.from;
     var kids = [
       h('div', null, h('h2', { id: 'detail-h' }, p.title), h('p', { class: 'said' }, '"' + p.text + '"')),
       h('div', null, h('span', { class: 'chip ' + cls(p.status) }, LABEL[p.status] || p.status), ' ', h('span', { class: 'row-meta' }, rowMeta(p))),
@@ -492,11 +504,6 @@
     var spec = state.tools && p.action && state.tools[p.action.kind];
     if (p.status === 'needs_setup' && spec) kids.push(h('div', null, h('button', { type: 'button', onclick: function () { openConnect(p); } }, 'Hand over the ' + spec.label + ' key'), h('p', { class: 'hint' }, 'Without it the agent cannot keep this promise while you are away, and it will say so at the deadline.')));
     if (isOpen(p) && p.connection && p.connection.mode === 'escrow') kids.push(h('div', null, h('button', { class: 'quiet small', type: 'button', onclick: function () { onRevoke(p); } }, 'Take the key back from the server'), h('p', { class: 'hint' }, 'The server deletes its copy now. The promise then needs a key again.')));
-    if (isOpen(p) && from) kids.push(h('details', { class: 'testing' },
-      h('summary', null, 'Testing tool: simulate a reply'),
-      h('p', { class: 'hint' }, 'This app has no real inbox, so it cannot see a reply to a real email. This button fakes one so you can test the "unless he replies" rule. The agent and the ledger record it as simulated, not as a real reply.'),
-      h('button', { class: 'quiet small', type: 'button', disabled: !!replied[p.id], onclick: function () { onReply(from, p); } }, replied[p.id] ? 'Simulated reply recorded' : 'Simulate a reply from ' + from),
-      h('p', { class: 'hint', role: 'status' }, replied[p.id] || '')));
     kids.push(h('div', null, h('h3', null, 'What the agent decided'),
       h('ol', { class: 'log-list' }, log.map(function (e) {
         var tk = e.tokens && (e.tokens.input || e.tokens.output) ? ' ' + (e.tokens.input + e.tokens.output) + ' tokens.' : '';

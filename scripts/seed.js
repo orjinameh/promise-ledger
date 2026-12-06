@@ -1,6 +1,6 @@
 // Creates one promise through the REAL path (your model, your MongoDB), under the public
 // 'showcase' owner: everyone can watch it, nobody can change it.
-//   node --env-file=.env scripts/seed.js "Email lecturer@example.edu the project draft in 5 days unless he has replied."
+//   node --env-file=.env scripts/seed.js "Email lecturer@example.edu the project draft in 5 days."
 // Use it to put a long-horizon promise on the ledger that will fire while judges are reviewing.
 
 import { getCtx } from '../lib/server.js';

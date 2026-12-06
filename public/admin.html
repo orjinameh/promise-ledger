@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turned-down promises</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1e2b2a; background: #eaf0e7; }
+  input { font: inherit; padding: .4rem; width: min(26rem, 100%); }
+  button { font: inherit; padding: .4rem .8rem; cursor: pointer; }
+  .w { border-top: 1px solid #1e2b2a55; padding: .75rem 0; }
+  .meta { color: #4a5b58; font-size: .9em; }
+  .err { color: #8a1c1c; }
+</style></head><body>
+<h1>Turned-down promises</h1>
+<p>Requests the agent could not keep, logged by people who said yes. Only you can read these. The secret stays in this page's memory and is never saved.</p>
+<p><label for="s">ADMIN_SECRET</label><br><input id="s" type="password" autocomplete="off"> <button id="go" type="button">Load</button></p>
+<p id="msg" role="status"></p>
+<div id="list"></div>
+<script>
+  var s = document.getElementById('s'), msg = document.getElementById('msg'), list = document.getElementById('list');
+  function call(path, method) { return fetch(path, { method: method || 'GET', headers: { authorization: 'Bearer ' + s.value.trim() } }); }
+  async function load() {
+    msg.className = ''; msg.textContent = 'Loading';
+    try {
+      var r = await call('/api/admin/wishes'); var b = await r.json();
+      if (!r.ok) { msg.className = 'err'; msg.textContent = b.error || 'Failed.'; list.replaceChildren(); return; }
+      msg.textContent = b.wishes.length + ' logged.';
+      list.replaceChildren.apply(list, b.wishes.map(function (w) {
+        var d = document.createElement('div'); d.className = 'w';
+        var t = document.createElement('div'); t.textContent = w.error ? w.error : w.text;
+        var m = document.createElement('div'); m.className = 'meta'; m.textContent = new Date(w.ts).toLocaleString() + (w.reason ? ' - why it was refused: ' + w.reason : '');
+        var x = document.createElement('button'); x.textContent = 'Done, remove';
+        x.onclick = async function () { await call('/api/admin/wishes?id=' + encodeURIComponent(w.id), 'DELETE'); load(); };
+        d.append(t, m, x); return d;
+      }));
+    } catch (e) { msg.className = 'err'; msg.textContent = 'Could not reach the server.'; }
+  }
+  document.getElementById('go').onclick = load;
+  s.addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
+</script></body></html>

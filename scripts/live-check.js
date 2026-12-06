@@ -17,7 +17,7 @@ const agent = createAgent({ llm, mail: new SandboxMail(), timezone: 'Africa/Lago
 const now = Date.now();
 
 const plan = await agent.plan({
-  text: 'In 3 days, email lecturer@example.edu the project draft, unless he has already replied.',
+  text: 'In 3 days, email lecturer@example.edu the project draft.',
   now,
 });
 

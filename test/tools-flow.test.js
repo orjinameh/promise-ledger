@@ -220,13 +220,3 @@ test('a reply is recognised whatever the capitalisation of the address', async (
   const f = mail.facts({ owner: 'o', condition: { kind: 'no_reply', from: 'prof@uni.edu' } });
   assert.equal(f.replyReceived, true);
 });
-
-test('a reply from the test button is recorded as simulated, and the agent says so when it drops the promise', async () => {
-  const b = build({ replies: [planReply({ action: { kind: 'sandbox_outbox', to: 'prof@uni.edu', subject: 's', body: 'b' }, condition: { kind: 'no_reply', from: 'prof@uni.edu' } })] });
-  const r = await make(b, 'Demo: send prof@uni.edu a note unless he replies');
-  b.mail.receiveReply({ owner: OWNER, from: 'prof@uni.edu', text: 'x', now: T0 + 1 });
-  await tick(b.store, b.agent, { now: T0 + 5 * MIN });
-  const drop = (await b.store.listLedger()).find((e) => e.type === 'dropped');
-  assert.match(drop.data.reason, /SIMULATED with the test button/);
-  assert.equal(b.modelLog.length, 1, 'still no model call');
-});
