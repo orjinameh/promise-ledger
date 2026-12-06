@@ -262,7 +262,9 @@
       } catch (e) { fail(e.message); btn.disabled = false; }
     }
     var remember = h('input', { type: 'checkbox', id: 'remember' });
-    var pass = h('input', { type: 'password', id: 'pass', autocomplete: 'off', class: 'keyfield', placeholder: 'Passphrase for this browser' });
+    var pass = h('input', { type: 'password', id: 'pass', autocomplete: 'off', class: 'keyfield', placeholder: 'For example: quiet-lantern-orbit-seven' });
+    var passWrap = h('div', { class: 'passwrap', hidden: true }, h('label', { for: 'pass' }, 'Choose a passphrase'), pass, h('p', { class: 'hint' }, 'Three or four random words work well. At least 8 characters. If you forget it, paste the key again and choose a new one.'));
+    remember.addEventListener('change', function () { passWrap.hidden = !remember.checked; });
     var go = h('button', { type: 'button' }, 'Hand over for this promise');
     go.addEventListener('click', async function () {
       err.hidden = true;
@@ -286,7 +288,7 @@
     });
     var body = [
       h('h2', { id: 'connect-h' }, 'Hand over your ' + spec.label + ' key'),
-      h('p', null, 'This promise has to be kept while this page is closed, so the server needs the key for it. '),
+      h('p', null, 'This promise has to be kept while this page is closed, so the server needs the key for it.' + (p.offsets ? ' Your countdown (' + span(p.offsets.dueMs) + ') starts when you hand it over.' : '')),
       h('div', { class: 'safety' },
         h('strong', null, 'How safe is that?'),
         h('ul', null,
@@ -298,7 +300,10 @@
     if (saved) body.push(h('div', { class: 'field' }, h('label', { for: 'unlock' }, 'You saved a ' + spec.label + ' key in this browser'), unlockPass, h('div', { class: 'key-actions' }, unlockBtn)), h('p', { class: 'hint' }, 'Or enter a new one:'));
     body.push.apply(body, fieldEls);
     body.push(
-      h('div', { class: 'field check' }, remember, h('label', { for: 'remember' }, 'Save this key in this browser, encrypted with a passphrase'), pass),
+      h('div', { class: 'field check' },
+        h('div', null, remember, h('label', { for: 'remember' }, 'Remember this key on this device (optional)')),
+        h('p', { class: 'hint' }, 'Saves the key in this browser, locked with a passphrase you choose, so next time you only type the passphrase. The server never sees it. Skip this if you do not want the key stored here.'),
+        passWrap),
       err,
       h('div', { class: 'key-actions' }, go, h('button', { class: 'quiet', type: 'button', onclick: function () { dlg.close(); } }, 'Not now'))
     );
@@ -335,9 +340,14 @@
   }
   function showFormError(msg) { formError.textContent = msg; formError.hidden = false; }
 
-  async function onReply(from) {
+  var replied = {};
+  async function onReply(from, p) {
     try {
       await api('/api/inbox', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from: from, text: 'Got it, thanks.' }) });
+      var next = (p.wakeups || []).filter(function (w) { return w.status !== 'done'; }).sort(function (a, b) { return a.wakeAt - b.wakeAt; })[0];
+      replied[p.id] = next
+        ? 'Reply recorded at ' + clock(now()) + '. The agent looks again at ' + clock(next.wakeAt) + ' and should drop the promise then.'
+        : 'Reply recorded. The agent will see it the next time it wakes up.';
       await refresh();
     } catch (err) { state.error = err.message; render(); }
   }
@@ -413,7 +423,9 @@
     }
     if (p.status === 'dropped') return (p.result && p.result.reason) || 'No longer needed.';
     if (p.status === 'failed') return 'Error: ' + ((p.result && p.result.error) || 'unknown');
-    if (p.status === 'needs_setup') return 'Needs your ' + ((p.needs && p.needs.label) || 'tool') + ' key before ' + dayTime(p.dueAt) + ', or it cannot be kept.';
+    if (p.status === 'needs_setup') return p.offsets
+      ? 'Needs your ' + ((p.needs && p.needs.label) || 'tool') + ' key. The countdown starts when you hand it over.'
+      : 'Needs your ' + ((p.needs && p.needs.label) || 'tool') + ' key before ' + dayTime(p.dueAt) + ', or it cannot be kept.';
     var left = p.dueAt - now();
     return left > 0 ? 'Due ' + dayTime(p.dueAt) + ', in ' + span(left) : 'Due now, waiting for the next wake-up';
   }
@@ -441,7 +453,7 @@
   }
 
   /* ---------- the detail ---------- */
-  var STEP = { connected: 'Connection', promised: 'Promise made', decision: 'Woke up', at_risk: 'Flagged as at risk', retry: 'Retrying', dropped: 'Dropped', failed: 'Gave up', receipt: 'Done', duplicate_suppressed: 'Duplicate prevented', engine_error: 'Internal error' };
+  var STEP = { clock_started: 'Countdown started', connected: 'Connection', promised: 'Promise made', decision: 'Woke up', at_risk: 'Flagged as at risk', retry: 'Retrying', dropped: 'Dropped', failed: 'Gave up', receipt: 'Done', duplicate_suppressed: 'Duplicate prevented', engine_error: 'Internal error' };
   function describe(e) {
     var d = e.data || {};
     if (e.type === 'promised') return d.note || 'The agent planned its wake-ups.';
@@ -466,6 +478,7 @@
       h('div', null, h('h2', { id: 'detail-h' }, p.title), h('p', { class: 'said' }, '"' + p.text + '"')),
       h('div', null, h('span', { class: 'chip ' + cls(p.status) }, LABEL[p.status] || p.status), ' ', h('span', { class: 'row-meta' }, rowMeta(p))),
       h('div', null, h('h3', null, 'The agent\'s own wake-up plan'),
+        !wk.length && p.offsets ? h('p', { class: 'hint' }, 'The agent plans its checks once the key is in, so the time you asked for ("' + span(p.offsets.dueMs) + '") counts from then.') : null,
         h('ul', { class: 'plan-list' }, wk.map(function (w) {
           return h('li', null, h('span', { class: 'tick ' + (w.kind === 'deadline' ? 'deadline ' : '') + (w.status === 'done' ? 'done' : '') }), w.kind === 'deadline' ? 'Deadline' : 'Check', ' at ' + dayTime(w.wakeAt), h('span', { class: 'row-meta' }, w.status === 'done' ? 'done' : 'pending'));
         }))),
@@ -479,7 +492,9 @@
     var spec = state.tools && p.action && state.tools[p.action.kind];
     if (p.status === 'needs_setup' && spec) kids.push(h('div', null, h('button', { type: 'button', onclick: function () { openConnect(p); } }, 'Hand over the ' + spec.label + ' key'), h('p', { class: 'hint' }, 'Without it the agent cannot keep this promise while you are away, and it will say so at the deadline.')));
     if (isOpen(p) && p.connection && p.connection.mode === 'escrow') kids.push(h('div', null, h('button', { class: 'quiet small', type: 'button', onclick: function () { onRevoke(p); } }, 'Take the key back from the server'), h('p', { class: 'hint' }, 'The server deletes its copy now. The promise then needs a key again.')));
-    if (isOpen(p) && from) kids.push(h('div', null, h('button', { class: 'quiet small', type: 'button', onclick: function () { onReply(from); } }, 'Pretend ' + from + ' replied'), h('p', { class: 'hint' }, 'Sandbox only. At the next wake-up the agent should see the reply and drop the promise.')));
+    if (isOpen(p) && from) kids.push(h('div', null,
+      h('button', { class: 'quiet small', type: 'button', disabled: !!replied[p.id], onclick: function () { onReply(from, p); } }, replied[p.id] ? 'Reply recorded' : 'Pretend ' + from + ' replied'),
+      h('p', { class: 'hint', role: 'status' }, replied[p.id] || 'Test button: this app cannot read your real inbox, so this simulates a reply. Nothing changes until the agent wakes up and checks.')));
     kids.push(h('div', null, h('h3', null, 'What the agent decided'),
       h('ol', { class: 'log-list' }, log.map(function (e) {
         var tk = e.tokens && (e.tokens.input || e.tokens.output) ? ' ' + (e.tokens.input + e.tokens.output) + ' tokens.' : '';

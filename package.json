@@ -10,7 +10,8 @@
     "start": "next start",
     "test": "node --test \"test/*.test.js\"",
     "live-check": "node scripts/live-check.js",
-    "preview": "node scripts/preview-server.js"
+    "preview": "node scripts/preview-server.js",
+    "ticker": "node --env-file=.env scripts/dev-ticker.js"
   },
   "dependencies": {
     "mongodb": "^6.0.0",

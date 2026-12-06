@@ -4,7 +4,7 @@ import { createLlm } from '../lib/llm.js';
 import { createAgent } from '../lib/agent.js';
 import { SandboxMail } from '../lib/tools.js';
 import { MemoryStore } from '../lib/store-memory.js';
-import { createCommitment, tick } from '../lib/engine.js';
+import { createCommitment, startClock, tick } from '../lib/engine.js';
 import { sealSecret } from '../lib/grants.js';
 import { verifyChain } from '../lib/ledger.js';
 
@@ -48,6 +48,12 @@ function build({ replies, toolHandler = () => ({ body: { ok: true, result: { mes
   return { agent, store, mail, modelLog, toolCalls };
 }
 const make = (b, text, _unused, now = T0) => createCommitment(b.store, b.agent, { text, now, owner: OWNER });
+// What the API's setup route does once a key is in: flip to scheduled, then start the clock.
+async function connect(b, id, now = T0) {
+  const c = await b.store.getCommitment(id);
+  await b.store.updateCommitment(id, { status: 'scheduled', needs: null, connection: { tool: c.action.kind, mode: 'escrow' } });
+  await startClock(b.store, await b.store.getCommitment(id), now);
+}
 const everything = async (b) => JSON.stringify({ ledger: await b.store.listLedger(), c: await b.store.listCommitments(), w: await b.store.listWakeups() });
 
 test('the model is shown the tool catalog, and nothing secret', async () => {
@@ -107,8 +113,9 @@ test('the demo outbox needs nothing and says so in its receipt', async () => {
 });
 
 test('a promise that was never set up waits quietly, then fails honestly at the deadline, with no model calls', async () => {
-  const b = build({ replies: [planReply()] }); // only the planning call is scripted
-  const r = await make(b, 'ping me on telegram', []);
+  // An exact calendar time has no countdown to restart, so the deadline stands.
+  const b = build({ replies: [planReply({ dueInSeconds: null, dueAt: new Date(T0 + 10 * MIN).toISOString() })] }); // only the planning call is scripted
+  const r = await make(b, 'ping me on telegram at the exact time', []);
   await tick(b.store, b.agent, { now: T0 + 5 * MIN });
   const s = await tick(b.store, b.agent, { now: T0 + 10 * MIN });
   assert.equal(s.failed, 1);
@@ -125,7 +132,7 @@ test('a promise that was never set up waits quietly, then fails honestly at the 
 test('a key handed over for one promise is used once, never appears in storage, and is deleted afterwards', async () => {
   const b = build({ replies: [planReply(), { action: 'wait', note: 'later' }, { action: 'execute', note: 'now' }] });
   const r = await make(b, 'ping me on telegram');
-  await b.store.updateCommitment(r.commitment.id, { status: 'scheduled', needs: null, connection: { tool: 'telegram_message', mode: 'escrow' } }); // the API's job
+  await connect(b, r.commitment.id);
   const secret = { botToken: TOKEN, chatId: '-1001234' };
   await b.store.putGrant({ commitmentId: r.commitment.id, owner: OWNER, tool: 'telegram_message', sealed: sealSecret(secret, ESCROW, { commitmentId: r.commitment.id, owner: OWNER }), expiresAt: T0 + 86_400_000 });
   assert.ok(!(await everything(b)).includes(TOKEN), 'the key is sealed in storage');
@@ -150,7 +157,7 @@ test('when the tool refuses, the promise retries then fails, the error hides the
     toolHandler: () => ({ status: 401, body: { description: `Unauthorized: ${TOKEN}` } }),
   });
   const r = await make(b, 'ping me');
-  await b.store.updateCommitment(r.commitment.id, { status: 'scheduled', needs: null, connection: { tool: 'telegram_message', mode: 'escrow' } });
+  await connect(b, r.commitment.id);
   await b.store.putGrant({ commitmentId: r.commitment.id, owner: OWNER, tool: 'telegram_message', sealed: sealSecret({ botToken: TOKEN, chatId: '-1001234' }, ESCROW, { commitmentId: r.commitment.id, owner: OWNER }), expiresAt: T0 + 86_400_000 });
   const due = T0 + 10 * MIN;
   await tick(b.store, b.agent, { now: T0 + 5 * MIN });
@@ -166,8 +173,8 @@ test('when the tool refuses, the promise retries then fails, the error hides the
 test('an expired or missing grant fails the promise honestly instead of retrying forever', async () => {
   const b = build({ replies: [planReply({ action: { kind: 'resend_email', to: 'prof@uni.edu', subject: 's', body: 'b' } }), { action: 'wait' }, { action: 'execute' }] });
   const r = await make(b, 'email prof@uni.edu', []);
-  // pretend the owner connected it (status flip is the API's job); no grant exists
-  await b.store.updateCommitment(r.commitment.id, { status: 'scheduled', needs: null, connection: { tool: 'resend_email', mode: 'escrow' } });
+  // pretend the owner connected it (the API's job); no grant exists
+  await connect(b, r.commitment.id);
   await tick(b.store, b.agent, { now: T0 + 5 * MIN });
   const s = await tick(b.store, b.agent, { now: T0 + 10 * MIN });
   assert.equal(s.failed, 1);
@@ -176,7 +183,8 @@ test('an expired or missing grant fails the promise honestly instead of retrying
 
 test('a stored action naming a tool that does not exist fails, it is not retried', async () => {
   const b = build({ replies: [planReply(), { action: 'wait' }, { action: 'execute' }] });
-  const r = await make(b, 'ping', ['telegram_message']);
+  const r = await make(b, 'ping');
+  await connect(b, r.commitment.id);
   await b.store.updateCommitment(r.commitment.id, { action: { kind: 'teleport', body: 'x' } });
   await tick(b.store, b.agent, { now: T0 + 5 * MIN });
   const s = await tick(b.store, b.agent, { now: T0 + 10 * MIN });
@@ -189,4 +197,26 @@ test('grants expire on their own', async () => {
   await store.putGrant({ commitmentId: 'c1', owner: 'o', tool: 't', sealed: {}, expiresAt: 1000 });
   assert.ok(await store.getGrant('c1', 999));
   assert.equal(await store.getGrant('c1', 1001), null);
+});
+
+test('a relative deadline waits for the key and its clock starts when the key arrives', async () => {
+  const b = build({ replies: [planReply()] });
+  const r = await make(b, 'ping me on telegram in 10 minutes');
+  assert.equal(r.commitment.status, 'needs_setup');
+  assert.equal((await b.store.listWakeups(r.commitment.id)).length, 0, 'nothing is scheduled yet, so it cannot expire unseen');
+  const keyAt = T0 + 3 * MIN;
+  await connect(b, r.commitment.id, keyAt);
+  const c = await b.store.getCommitment(r.commitment.id);
+  assert.equal(c.dueAt, keyAt + 10 * MIN, 'ten minutes counted from the key');
+  const wk = await b.store.listWakeups(r.commitment.id);
+  assert.deepEqual(wk.map((w) => [w.kind, w.wakeAt]), [['check', keyAt + 5 * MIN], ['deadline', keyAt + 10 * MIN]]);
+  assert.ok((await b.store.listLedger()).some((e) => e.type === 'clock_started'));
+  assert.equal(verifyChain(await b.store.listLedger({ chain: OWNER })).ok, true);
+});
+
+test('a reply is recognised whatever the capitalisation of the address', async () => {
+  const mail = new SandboxMail();
+  mail.receiveReply({ owner: 'o', from: 'Prof@Uni.EDU', text: 'ok', now: 1 });
+  const f = mail.facts({ owner: 'o', condition: { kind: 'no_reply', from: 'prof@uni.edu' } });
+  assert.equal(f.replyReceived, true);
 });
