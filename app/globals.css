@@ -208,3 +208,5 @@ dialog.connect .field.check { display: block; }
 dialog.connect .field.check input[type=password] { display: block; margin-top: .4rem; }
 dialog.connect { max-height: calc(100vh - 2rem); overflow-y: auto; }
 dialog.connect h2 { margin-top: 0; }
+details.testing { border-top: 1px dashed var(--ink-soft); padding-top: .5rem; }
+details.testing summary { cursor: pointer; color: var(--ink-soft); }

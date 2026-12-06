@@ -346,8 +346,8 @@
       await api('/api/inbox', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from: from, text: 'Got it, thanks.' }) });
       var next = (p.wakeups || []).filter(function (w) { return w.status !== 'done'; }).sort(function (a, b) { return a.wakeAt - b.wakeAt; })[0];
       replied[p.id] = next
-        ? 'Reply recorded at ' + clock(now()) + '. The agent looks again at ' + clock(next.wakeAt) + ' and should drop the promise then.'
-        : 'Reply recorded. The agent will see it the next time it wakes up.';
+        ? 'Simulated reply recorded at ' + clock(now()) + '. The agent looks again at ' + clock(next.wakeAt) + ' and should drop the promise then.'
+        : 'Simulated reply recorded. The agent will see it the next time it wakes up.';
       await refresh();
     } catch (err) { state.error = err.message; render(); }
   }
@@ -492,9 +492,11 @@
     var spec = state.tools && p.action && state.tools[p.action.kind];
     if (p.status === 'needs_setup' && spec) kids.push(h('div', null, h('button', { type: 'button', onclick: function () { openConnect(p); } }, 'Hand over the ' + spec.label + ' key'), h('p', { class: 'hint' }, 'Without it the agent cannot keep this promise while you are away, and it will say so at the deadline.')));
     if (isOpen(p) && p.connection && p.connection.mode === 'escrow') kids.push(h('div', null, h('button', { class: 'quiet small', type: 'button', onclick: function () { onRevoke(p); } }, 'Take the key back from the server'), h('p', { class: 'hint' }, 'The server deletes its copy now. The promise then needs a key again.')));
-    if (isOpen(p) && from) kids.push(h('div', null,
-      h('button', { class: 'quiet small', type: 'button', disabled: !!replied[p.id], onclick: function () { onReply(from, p); } }, replied[p.id] ? 'Reply recorded' : 'Pretend ' + from + ' replied'),
-      h('p', { class: 'hint', role: 'status' }, replied[p.id] || 'Test button: this app cannot read your real inbox, so this simulates a reply. Nothing changes until the agent wakes up and checks.')));
+    if (isOpen(p) && from) kids.push(h('details', { class: 'testing' },
+      h('summary', null, 'Testing tool: simulate a reply'),
+      h('p', { class: 'hint' }, 'This app has no real inbox, so it cannot see a reply to a real email. This button fakes one so you can test the "unless he replies" rule. The agent and the ledger record it as simulated, not as a real reply.'),
+      h('button', { class: 'quiet small', type: 'button', disabled: !!replied[p.id], onclick: function () { onReply(from, p); } }, replied[p.id] ? 'Simulated reply recorded' : 'Simulate a reply from ' + from),
+      h('p', { class: 'hint', role: 'status' }, replied[p.id] || '')));
     kids.push(h('div', null, h('h3', null, 'What the agent decided'),
       h('ol', { class: 'log-list' }, log.map(function (e) {
         var tk = e.tokens && (e.tokens.input || e.tokens.output) ? ' ' + (e.tokens.input + e.tokens.output) + ' tokens.' : '';
