@@ -269,6 +269,7 @@
         var f = spec.fields[i], v = inputs[f.name].value.trim();
         if (!v) { fail(f.label + ' is required.'); return null; }
         if (!new RegExp(f.pattern).test(v)) { fail(f.label + ' does not look right.'); return null; }
+        if (f.not && new RegExp(f.not, f.notFlags || '').test(v)) { fail(f.label + ' ' + f.notMessage); return null; }
         values[f.name] = v;
       }
       return values;
@@ -465,6 +466,19 @@
     spineBox.replaceChildren.apply(spineBox, kids);
   }
 
+  /* ---------- what to do when something fails ---------- */
+  function fixFor(p) {
+    var e = String((p.result && p.result.error) || '');
+    var tool = p.action && p.action.kind;
+    if (/not verified|domain is not|verify your domain/i.test(e)) return ['The From address must be on a domain you verified in Resend (resend.com/domains). Free-mail addresses such as gmail.com or icloud.com are refused.', 'For a quick test with no domain, use onboarding@resend.dev as the From address. Resend only lets that send to the email you signed up with.', 'Then make the promise again and hand over the key with the corrected From address.'];
+    if (/only send testing emails|your own email/i.test(e)) return ['Resend\'s test sender only delivers to the email you signed up with. Put that address in the promise, or verify your own domain.', 'Then make the promise again.'];
+    if (/HTTP 401|HTTP 403|unauthori|invalid api key|api key/i.test(e)) return ['The service rejected the key. Check it is correct, still active, and allowed to send.', 'Make the promise again and hand over a fresh key.'];
+    if (/chat not found|bot was blocked|forbidden/i.test(e)) return ['Open your bot in Telegram and press Start, so it is allowed to message you.', 'Check the chat ID is the number of that chat.', 'Then make the promise again.'];
+    if (/never connected|never provided|was not connected/i.test(e)) return ['No key was handed over before the deadline, so the agent could not act.', 'Make the promise again and hand over the key when asked.'];
+    if (/timed out|network|fetch|ENOTFOUND|ECONN/i.test(e)) return ['The service could not be reached. This is usually temporary.', 'Make the promise again in a minute.'];
+    return tool ? ['Nothing was sent. Check the error above, fix what it names, then make the promise again.'] : null;
+  }
+
   /* ---------- the detail ---------- */
   var STEP = { clock_started: 'Countdown started', connected: 'Connection', promised: 'Promise made', decision: 'Woke up', at_risk: 'Flagged as at risk', retry: 'Retrying', dropped: 'Dropped', failed: 'Gave up', receipt: 'Done', duplicate_suppressed: 'Duplicate prevented', engine_error: 'Internal error' };
   function describe(e) {
@@ -500,6 +514,11 @@
       kids.push(h('div', { class: 'receipt' }, rc.delivered === false
         ? 'Receipt: written to the demo outbox at ' + clock(receipt.data.firedAt) + '. It was delivered to no one (id ' + (rc.id || '') + ').'
         : 'Receipt: sent to ' + (rc.to || '') + ' at ' + clock(receipt.data.firedAt) + ' (' + (rc.mode || '') + ', id ' + (rc.id || '') + ').'));
+    }
+    if (p.status === 'failed') {
+      var steps = fixFor(p);
+      if (steps) kids.push(h('div', { class: 'fix' }, h('strong', null, 'What you can do'), h('ul', null, steps.map(function (t) { return h('li', null, t); })),
+        h('button', { class: 'quiet small', type: 'button', onclick: function () { input.value = p.text; input.focus(); window.scrollTo({ top: 0, behavior: 'smooth' }); } }, 'Make it again')));
     }
     var spec = state.tools && p.action && state.tools[p.action.kind];
     if (p.status === 'needs_setup' && spec) kids.push(h('div', null, h('button', { type: 'button', onclick: function () { openConnect(p); } }, 'Hand over the ' + spec.label + ' key'), h('p', { class: 'hint' }, 'Without it the agent cannot keep this promise while you are away, and it will say so at the deadline.')));

@@ -58,6 +58,9 @@ const fakeModel = async (_url, init) => {
 };
 const fakeNet = async (url, init) => {
   toolCalls.push({ url: String(url).replace(/bot[^/]+/, 'bot<hidden>'), at: now() });
+  if (/resend/.test(url) && String(init.body).includes('unverified.test')) {
+    return { ok: false, status: 403, text: async () => JSON.stringify({ message: 'The unverified.test domain is not verified. Please, add and verify your domain on https://resend.com/domains' }) };
+  }
   const body = /telegram/.test(url) ? { ok: true, result: { message_id: 1 } } : { id: 'preview-' + toolCalls.length };
   return { ok: true, status: 200, text: async () => JSON.stringify(body) };
 };
