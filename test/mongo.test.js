@@ -52,12 +52,27 @@ test('mongo: 30 promises, 6 concurrent workers, zero double-fires', { skip }, as
   await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map((workerId) => tick(store, d, { now: T0 + MIN, workerId })));
   assert.equal(calls.length, 30);
   assert.equal(new Set(calls).size, 30);
-  assert.equal(verifyChain(await store.listLedger()).ok, true);
+  assert.equal(verifyChain(await store.listLedger({ chain: 'public' })).ok, true);
 });
 
 test('mongo: concurrent ledger appends keep one unbroken chain', { skip }, async () => {
   await Promise.all(Array.from({ length: 20 }, (_, i) => appendLedger(store, { ts: T0, type: 'note', data: { i } })));
-  assert.equal(verifyChain(await store.listLedger()).ok, true);
+  assert.equal(verifyChain(await store.listLedger({ chain: 'public' })).ok, true);
+});
+
+test('mongo: two server instances appending to one chain at once keep it unbroken', { skip }, async () => {
+  const { MongoStore } = await import('../lib/store-mongo.js');
+  const a = new MongoStore(db);
+  const b = new MongoStore(db); // separate instance = separate in-process queue, like two serverless instances
+  const jobs = [];
+  for (let i = 0; i < 10; i++) {
+    jobs.push(appendLedger(a, { chain: 'x', ts: T0, type: 'note', data: { i, from: 'a' } }));
+    jobs.push(appendLedger(b, { chain: 'x', ts: T0, type: 'note', data: { i, from: 'b' } }));
+  }
+  await Promise.all(jobs);
+  const entries = await store.listLedger({ chain: 'x' });
+  assert.equal(entries.length, 20);
+  assert.equal(verifyChain(entries).ok, true);
 });
 
 test('mongo: a dead worker\'s claim is recovered after the lease expires', { skip }, async () => {
@@ -65,6 +80,9 @@ test('mongo: a dead worker\'s claim is recovered after the lease expires', { ski
   const d = deps(calls);
   const made = await createCommitment(store, d, { text: 'recover', now: T0 + 100 * MIN });
   const due = T0 + 101 * MIN;
+  // Earlier tests may leave expired claims behind. Drain them first (before this promise is due),
+  // so the 'dead' worker below claims THIS promise's wake-up and not someone else's.
+  await tick(store, d, { now: T0 + 100 * MIN + 30_000, workerId: 'drain' });
   await store.claimDueWakeup(due, 60_000, 'dead');
   await tick(store, d, { now: due + 1_000, workerId: 'live' });
   assert.equal(calls.filter((k) => k === `promise:${made.commitment.id}`).length, 0);

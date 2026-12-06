@@ -4,6 +4,7 @@ import { makeHandlers } from '../lib/api.js';
 import { MemoryStore } from '../lib/store-memory.js';
 import { SandboxMail } from '../lib/tools.js';
 import { LlmError } from '../lib/llm.js';
+import { createCommitment } from '../lib/engine.js';
 
 const T0 = Date.UTC(2026, 11, 10, 9, 0, 0);
 const MIN = 60_000;
@@ -35,8 +36,11 @@ function setup({ tickSecret = 's3cret', maxPromisesPerHour = 60, planError } = {
   return { h: makeHandlers(async () => ctx), ctx, clock };
 }
 
+const OWNER_A = 'a'.repeat(40);
+const OWNER_B = 'b'.repeat(40);
 const post = (url, body, headers = {}) =>
-  new Request('http://x' + url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  new Request('http://x' + url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-owner': OWNER_A, ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+const get = (url, headers = {}) => new Request('http://x' + url, { headers: { 'x-owner': OWNER_A, ...headers } });
 
 test('POST /promises creates a commitment and returns 201', async () => {
   const { h } = setup();
@@ -110,10 +114,65 @@ test('GET /promises lists newest first with wake-ups; GET /ledger verifies the c
   await h.createPromise(post('/p', { text: 'first' }));
   clock.t += MIN;
   await h.createPromise(post('/p', { text: 'second' }));
-  const list = await (await h.listPromises()).json();
+  const list = await (await h.listPromises(get('/api/promises'))).json();
   assert.deepEqual(list.promises.map((p) => p.text), ['second', 'first']);
   assert.equal(list.promises[0].wakeups.length, 2);
-  const led = await (await h.ledger()).json();
+  const led = await (await h.ledger(get('/api/ledger'))).json();
   assert.equal(led.chain.ok, true);
   assert.deepEqual(led.tokens, { input: 20, output: 10 });
+});
+
+test('owner routes need a valid visitor key', async () => {
+  const { h } = setup();
+  const bare = (url) => new Request('http://x' + url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"text":"x"}' });
+  assert.equal((await h.createPromise(bare('/p'))).status, 401);
+  assert.equal((await h.createPromise(post('/p', { text: 'x' }, { 'x-owner': 'too-short' }))).status, 401);
+  assert.equal((await h.listPromises(new Request('http://x/p'))).status, 401);
+  assert.equal((await h.ledger(new Request('http://x/l'))).status, 401);
+  assert.equal((await h.receiveReply(bare('/i'))).status, 401);
+});
+
+test('visitors cannot see each other\'s promises, ledger, or replies', async () => {
+  const { h, ctx } = setup();
+  const asB = { 'x-owner': OWNER_B };
+  await h.createPromise(post('/p', { text: 'private to A' }));
+  const bList = await (await h.listPromises(get('/p', asB))).json();
+  assert.deepEqual(bList.promises, []);
+  const bLedger = await (await h.ledger(get('/l', asB))).json();
+  assert.deepEqual(bLedger.entries, []);
+  // B posting a reply from the lecturer must not count as a reply to A's promise.
+  await h.receiveReply(post('/i', { from: 'lecturer@example.edu', text: 'hi' }, asB));
+  const aPromise = (await ctx.store.listCommitments())[0];
+  assert.equal((await ctx.mail.facts(aPromise)).replyReceived, false);
+  await h.receiveReply(post('/i', { from: 'lecturer@example.edu', text: 'hi' }));
+  assert.equal((await ctx.mail.facts(aPromise)).replyReceived, true);
+  // The owner hash never appears in responses.
+  const aList = await (await h.listPromises(get('/p'))).text();
+  assert.ok(!aList.includes('"owner"'));
+});
+
+test('each visitor has an independent ledger chain that starts at 1 and verifies', async () => {
+  const { h } = setup();
+  await h.createPromise(post('/p', { text: 'a1' }));
+  await h.createPromise(post('/p', { text: 'b1' }, { 'x-owner': OWNER_B }));
+  await h.createPromise(post('/p', { text: 'a2' }));
+  const a = await (await h.ledger(get('/l'))).json();
+  const b = await (await h.ledger(get('/l', { 'x-owner': OWNER_B }))).json();
+  assert.deepEqual(a.entries.map((e) => e.seq), [1, 2]);
+  assert.deepEqual(b.entries.map((e) => e.seq), [1]);
+  assert.equal(a.chain.ok && b.chain.ok, true);
+});
+
+test('the showcase is public and read-only; visitors cannot write into it', async () => {
+  const { h, ctx } = setup();
+  await createCommitment(ctx.store, ctx.agent, { text: 'builder promise', now: T0, owner: 'showcase' });
+  await h.createPromise(post('/p', { text: 'visitor promise' }));
+  const res = await h.showcase();
+  const body = await res.json();
+  assert.deepEqual(body.promises.map((p) => p.text), ['builder promise']);
+  assert.equal(body.chain.ok, true);
+  assert.ok(!JSON.stringify(body).includes('visitor promise'));
+  // A visitor key can never hash to the reserved owner id.
+  const mine = await (await h.listPromises(get('/p', { 'x-owner': 'showcase'.padEnd(40, 'x') }))).json();
+  assert.deepEqual(mine.promises, []);
 });

@@ -11,6 +11,9 @@ import path from 'node:path';
 import { makeHandlers } from '../lib/api.js';
 import { MemoryStore } from '../lib/store-memory.js';
 import { SandboxMail } from '../lib/tools.js';
+import { createCommitment } from '../lib/engine.js';
+import { createLlm } from '../lib/llm.js';
+import { createAgent } from '../lib/agent.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT) || 3100;
@@ -23,38 +26,45 @@ const now = () => Date.now() + skew;
 
 const UNIT = { second: 1000, minute: 60_000, hour: 3_600_000, day: 86_400_000 };
 
-const agent = {
-  async plan({ text, now: t }) {
+// The REAL agent (tool catalog, key sealing, runners) behind a scripted MODEL and a fake
+// TOOL network. The scripted model picks a tool from keywords; nothing leaves this machine.
+export const toolCalls = [];
+const fakeModel = async (_url, init) => {
+  const msgs = JSON.parse(init.body).messages;
+  const user = JSON.parse(msgs[1].content);
+  let out;
+  if (msgs[0].content.startsWith('You turn')) {
+    const text = user.promise;
     const m = /in\s+(\d+)\s*(second|minute|hour|day)s?/i.exec(text);
     const span = m ? Number(m[1]) * UNIT[m[2].toLowerCase()] : 2 * UNIT.minute;
-    const to = (/[\w.+-]+@[\w-]+\.[\w.]+/.exec(text) || ['lecturer@example.edu'])[0];
-    const unless = /unless|if .* hasn'?t|not replied/i.test(text);
-    const checks = span > 30_000 ? [t + Math.floor(span / 2)] : [];
-    if (span > 6 * UNIT.hour) checks.push(t + Math.floor(span * 0.9));
-    return {
-      title: text.length > 60 ? text.slice(0, 57) + '...' : text,
-      dueAt: t + span,
-      wakePlan: checks,
-      condition: unless ? { kind: 'no_reply', from: to } : null,
-      action: { kind: 'message', to, subject: 'As promised', body: 'Following up as promised.' },
-      note: 'Scripted preview plan: one check at the halfway point, then act at the deadline.',
-      usage: { input: 0, output: 0 },
-    };
-  },
-  async evaluate({ commitment, isDeadline }) {
-    const from = commitment.condition && commitment.condition.from;
-    const replies = from ? mail.inbox.filter((x) => x.from === from).length : 0;
-    if (commitment.condition && replies) return { action: 'drop', note: `${from} already replied, so there is nothing to send.`, usage: { input: 0, output: 0 } };
-    return isDeadline
-      ? { action: 'execute', note: 'Deadline reached and the condition still holds.', usage: { input: 0, output: 0 } }
-      : { action: 'wait', note: 'No reply yet. Checking again at the deadline.', usage: { input: 0, output: 0 } };
-  },
-  async execute({ commitment, now: t, idempotencyKey }) {
-    return mail.send({ ...commitment.action, idempotencyKey, now: t });
-  },
+    const to = (/[\w.+-]+@[\w-]+\.[\w.]+/.exec(text) || ['recipient@example.com'])[0];
+    if (/flight|book|pay/i.test(text)) out = { cannot: 'None of my tools can book or pay for anything.' };
+    else {
+      const kind = /telegram/i.test(text) ? 'telegram_message' : /push|ntfy|phone/i.test(text) ? 'ntfy_push' : /demo|outbox|sandbox/i.test(text) ? 'sandbox_outbox' : /email|mail/i.test(text) ? 'resend_email' : 'sandbox_outbox';
+      out = {
+        title: text.length > 60 ? text.slice(0, 57) + '...' : text,
+        dueInSeconds: span / 1000,
+        wakeAfterSeconds: span > 30_000 ? [Math.floor(span / 2000)] : [],
+        condition: /unless|not replied/i.test(text) ? { kind: 'no_reply', from: to } : null,
+        action: { kind, to, subject: 'As promised', body: 'Following up as promised.' },
+        note: 'Scripted preview plan: one check at the halfway point, then act at the deadline.',
+      };
+    }
+  } else {
+    out = user.isDeadline ? { action: 'execute', note: 'Deadline reached.' } : { action: 'wait', note: 'Nothing to do yet.' };
+  }
+  return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }], usage: { prompt_tokens: 0, completion_tokens: 0 } }) };
 };
+const fakeNet = async (url, init) => {
+  toolCalls.push({ url: String(url).replace(/bot[^/]+/, 'bot<hidden>'), at: now() });
+  const body = /telegram/.test(url) ? { ok: true, result: { message_id: 1 } } : { id: 'preview-' + toolCalls.length };
+  return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+};
+const llm = createLlm({ baseUrl: 'https://preview.invalid/v1', apiKey: 'preview', model: 'scripted', fetchImpl: fakeModel });
+const ESCROW = process.env.ESCROW_SECRET || 'preview-escrow-secret-preview-escrow-secret';
+const agent = createAgent({ llm, mail, store, escrowSecret: ESCROW, fetchImpl: fakeNet, timezone: 'UTC' });
 
-const ctx = { store, mail, agent, now, config: { tickSecret: SECRET, maxPromisesPerHour: 1000 } };
+const ctx = { store, mail, agent, now, config: { tickSecret: SECRET, maxPromisesPerHour: 1000, escrowSecret: ESCROW } };
 const h = makeHandlers(async () => ctx);
 
 const staticFiles = {
@@ -95,8 +105,13 @@ const server = http.createServer(async (req, res) => {
       skew += Number(b.ms) || 0;
       return send(res, Response.json({ ok: true, skewMs: skew }));
     }
-    if (url.pathname === '/api/promises') return send(res, await (req.method === 'POST' ? h.createPromise(await toRequest(req)) : h.listPromises()));
-    if (url.pathname === '/api/ledger') return send(res, await h.ledger());
+    if (url.pathname === '/api/promises') return send(res, await (req.method === 'POST' ? h.createPromise(await toRequest(req)) : h.listPromises(await toRequest(req))));
+    if (url.pathname === '/api/tools') return send(res, await h.tools());
+    if (url.pathname === '/api/_toolcalls') return send(res, Response.json(toolCalls));
+    const setup = /^\/api\/promises\/([^/]+)\/setup$/.exec(url.pathname);
+    if (setup && req.method === 'POST') return send(res, await h.setup(await toRequest(req), decodeURIComponent(setup[1])));
+    if (url.pathname === '/api/ledger') return send(res, await h.ledger(await toRequest(req)));
+    if (url.pathname === '/api/showcase') return send(res, await h.showcase());
     if (url.pathname === '/api/inbox' && req.method === 'POST') return send(res, await h.receiveReply(await toRequest(req)));
     res.writeHead(404).end('not found');
   } catch (err) {
@@ -105,9 +120,11 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+await createCommitment(store, agent, { text: 'Demo: send prof@example.edu the project draft in 2 days unless he has replied.', now: now(), owner: 'showcase' });
+
 // The heartbeat: in production an external scheduler POSTs /api/tick. Here we do it ourselves.
 setInterval(() => {
   h.tick(new Request(`http://localhost:${PORT}/api/tick`, { method: 'POST', headers: { 'x-tick-secret': SECRET } })).catch((e) => console.error('tick failed', e));
 }, 1000);
 
-server.listen(PORT, () => console.log(`Preview (scripted agent, no model) on http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`Preview (real agent, scripted model) on http://localhost:${PORT}`));

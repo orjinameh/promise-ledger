@@ -73,7 +73,7 @@ const PLAN_REPLY = (now) =>
     dueAt: iso(now + 10 * MIN),
     wakePlan: [iso(now + 5 * MIN)],
     condition: { kind: 'no_reply', from: 'lecturer@example.edu' },
-    action: { kind: 'message', to: 'lecturer@example.edu', subject: 'Draft', body: 'Please find the draft attached.' },
+    action: { kind: 'sandbox_outbox', to: 'lecturer@example.edu', subject: 'Draft', body: 'Please find the draft attached.' },
     note: 'one check halfway, then act at the deadline',
   });
 
@@ -93,7 +93,7 @@ test('relative seconds are turned into clock times by code, including numbers se
     dueInSeconds: 259200,
     wakeAfterSeconds: [86400, '172800', 400000, -5, 'soon'],
     condition: null,
-    action: { kind: 'message', to: 'boss@example.com', subject: 'Report', body: 'Attached.' },
+    action: { kind: 'sandbox_outbox', to: 'boss@example.com', subject: 'Report', body: 'Attached.' },
   });
   const agent = createAgent({ llm: llmWith([{ content: reply }]), mail: new SandboxMail() });
   const p = await agent.plan({ text: 'send the report in 3 days', now: T0 });
@@ -106,7 +106,7 @@ test('relative seconds are turned into clock times by code, including numbers se
 test('the engine ignores a wake-up the model placed after the deadline', async () => {
   const reply = JSON.stringify({
     title: 't', dueInSeconds: 600, wakeAfterSeconds: [300, 9999],
-    action: { kind: 'message', to: 'a@b.c', subject: 's', body: 'b' },
+    action: { kind: 'sandbox_outbox', to: 'a@b.c', subject: 's', body: 'b' },
   });
   const agent = createAgent({ llm: llmWith([{ content: reply }]), mail: new SandboxMail() });
   const store = new MemoryStore();
@@ -116,7 +116,7 @@ test('the engine ignores a wake-up the model placed after the deadline', async (
 });
 
 test('a plan with no usable deadline, or one more than 400 days out, is rejected with a reason', async () => {
-  const base = { action: { kind: 'message', to: 'a@b.c', body: 'b' } };
+  const base = { action: { kind: 'sandbox_outbox', to: 'a@b.c', body: 'b' } };
   const none = createAgent({ llm: llmWith([{ content: JSON.stringify({ ...base, dueInSeconds: null, dueAt: null }) }]), mail: new SandboxMail() });
   assert.match((await none.plan({ text: 'x', now: T0 })).errors.join(' '), /no usable deadline/);
   const far = createAgent({ llm: llmWith([{ content: JSON.stringify({ ...base, dueInSeconds: 500 * 86400 }) }]), mail: new SandboxMail() });
@@ -124,11 +124,11 @@ test('a plan with no usable deadline, or one more than 400 days out, is rejected
 });
 
 test('a plan with no message body is rejected by the engine, with a reason', async () => {
-  const bad = JSON.stringify({ dueAt: iso(T0 + MIN), action: { kind: 'message', to: 'a@b.c', body: '' } });
+  const bad = JSON.stringify({ dueAt: iso(T0 + MIN), action: { kind: 'sandbox_outbox', to: 'a@b.c', body: '' } });
   const agent = createAgent({ llm: llmWith([{ content: bad }]), mail: new SandboxMail() });
   const r = await createCommitment(new MemoryStore(), agent, { text: 'x', now: T0 });
   assert.equal(r.ok, false);
-  assert.match(r.errors.join(' '), /recipient and a body/);
+  assert.match(r.errors.join(' '), /no message body/);
 });
 
 test('bad JSON is retried once and both calls are counted', async () => {

@@ -1,4 +1,5 @@
-// Creates one promise through the REAL path (your model, your MongoDB).
+// Creates one promise through the REAL path (your model, your MongoDB), under the public
+// 'showcase' owner: everyone can watch it, nobody can change it.
 //   node --env-file=.env scripts/seed.js "Email lecturer@example.edu the project draft in 5 days unless he has replied."
 // Use it to put a long-horizon promise on the ledger that will fire while judges are reviewing.
 
@@ -12,7 +13,7 @@ if (!text) {
 }
 
 const ctx = await getCtx();
-const result = await createCommitment(ctx.store, ctx.agent, { text, now: ctx.now() });
+const result = await createCommitment(ctx.store, ctx.agent, { text, now: ctx.now(), owner: 'showcase' });
 if (!result.ok) {
   console.error('The plan was not usable:', result.errors.join(' '));
   process.exit(1);

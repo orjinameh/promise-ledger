@@ -5,22 +5,28 @@ This is a working note, not the final README. The README gets written after all 
 ## 1. Install and configure
 ```
 npm install
-cp .env.example .env     # then fill in OTARI_API_KEY, MONGODB_URI, TICK_SECRET
+cp .env.example .env     # then fill in OTARI_API_KEY, MONGODB_URI, TICK_SECRET, ESCROW_SECRET
 ```
+`ESCROW_SECRET` is what lets the server hold a key for one promise (generate with `openssl rand -base64 48`).
+Leave it empty and only the demo outbox works, because real tools need a key held by the server to act while the tab is closed.
 In Atlas, allow your IP under Network Access (or 0.0.0.0/0 for the demo).
 
-## 2. Check each piece, in this order
+## 2. If you ran an earlier version against Atlas
+Drop the collections `ledger`, `commitments`, `wakeups`, `inbox`, `outbox` and `grants` (or point `MONGODB_DB` at a new name).
+Ledgers are now one private chain per visitor, so old entries will not verify and the old unique index is replaced.
+
+## 2b. Check each piece, in this order
 ```
-npm test                 # 37 pass, 3 skipped (the skipped ones need MongoDB)
+npm test                 # 75 pass, 4 skipped (the skipped ones need MongoDB)
 npm run live-check       # one real model call; prints the plan and token usage
-npm i mongodb && MONGODB_URI="..." npm test    # runs the 3 Atlas tests
-npm run preview          # full UI with a scripted agent, no model, no database
+npm i mongodb && MONGODB_URI="..." npm test    # runs the 4 Atlas tests
+npm run preview          # full UI with the real agent but a scripted model and fake tool servers
 npm run dev              # the real app on http://localhost:3000
 ```
 
 ## 3. Put a long promise on the ledger (it will fire during judging)
 ```
-node --env-file=.env scripts/seed.js "Email lecturer@example.edu the project draft in 5 days unless he has replied."
+node --env-file=.env scripts/seed.js "Demo: send lecturer@example.edu the project draft in 5 days unless he has replied."
 ```
 
 ## 4. Trigger the heartbeat yourself while testing
@@ -34,7 +40,12 @@ In production, an external scheduler calls the same URL every minute.
 - For model problems: the output of `npm run live-check`.
 - For UI problems: a screenshot plus any red text in the browser console.
 
+## Real tools
+Phone push, Telegram and email only send after you hand the server a key for that one promise (a dialog opens when the agent picks one).
+To test without spending anything, use a throwaway Telegram bot or an ntfy topic you make up.
+
 ## Known unverified
 - Next.js itself (I could not install it where this was written).
 - MongoDB store and mail (written, never run against a real server).
 - Real model behaviour on the planning and wake-up prompts.
+- Whether Telegram, ntfy and Resend accept the server's calls as written, and whether Resend honours the Idempotency-Key header.

@@ -6,7 +6,22 @@
   var root = document.getElementById('app');
   if (!root) return;
 
-  var state = { promises: [], serverNow: Date.now(), skew: 0, entries: [], chain: null, tokens: { input: 0, output: 0 }, selected: null, error: null, busy: false, preview: false, drawn: false };
+  var state = { promises: [], serverNow: Date.now(), skew: 0, entries: [], showcase: null, keyUnsaved: false, chain: null, tokens: { input: 0, output: 0 }, selected: null, error: null, busy: false, preview: false, drawn: false, tools: null, serverHeldKeys: false };
+
+  /* ---------- visitor key: made here, kept here, sent as a header ---------- */
+  var KEY_RE = /^[A-Za-z0-9_-]{32,128}$/;
+  function getOwnerKey() {
+    try {
+      var saved = localStorage.getItem('pl_owner');
+      if (saved && KEY_RE.test(saved)) return saved;
+    } catch (e) { /* storage blocked */ }
+    var bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    var key = btoa(String.fromCharCode.apply(null, bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    try { localStorage.setItem('pl_owner', key); } catch (e) { state.keyUnsaved = true; }
+    return key;
+  }
+  var ownerKey = getOwnerKey();
 
   /* ---------- tiny DOM helpers ---------- */
   function h(tag, props) {
@@ -55,9 +70,9 @@
   }
 
   /* ---------- status wording ---------- */
-  var LABEL = { scheduled: 'Waiting', at_risk: 'At risk', kept: 'Kept', late: 'Kept late', dropped: 'Dropped', failed: 'Failed' };
+  var LABEL = { needs_setup: 'Needs a key', scheduled: 'Waiting', at_risk: 'At risk', kept: 'Kept', late: 'Kept late', dropped: 'Dropped', failed: 'Failed' };
   function cls(status) { return status === 'scheduled' ? 'waiting' : status; }
-  function isOpen(p) { return p.status === 'scheduled' || p.status === 'at_risk'; }
+  function isOpen(p) { return p.status === 'needs_setup' || p.status === 'scheduled' || p.status === 'at_risk'; }
 
   /* ---------- hashing (must match lib/ledger.js) ---------- */
   function canonical(v) {
@@ -78,7 +93,7 @@
       var e = sorted[i];
       if (e.seq !== i + 1) return { ok: false, brokenAt: e.seq, reason: 'an entry is missing before this one' };
       if (e.prevHash !== prev) return { ok: false, brokenAt: e.seq, reason: 'it does not link to the entry before it' };
-      var again = await sha256(canonical({ seq: e.seq, ts: e.ts, type: e.type, commitmentId: e.commitmentId == null ? null : e.commitmentId, data: e.data == null ? null : e.data, tokens: e.tokens, prevHash: e.prevHash }));
+      var again = await sha256(canonical({ chain: e.chain, seq: e.seq, ts: e.ts, type: e.type, commitmentId: e.commitmentId == null ? null : e.commitmentId, data: e.data == null ? null : e.data, tokens: e.tokens, prevHash: e.prevHash }));
       if (again !== e.hash) return { ok: false, brokenAt: e.seq, reason: 'its contents were changed after it was written' };
       prev = e.hash;
     }
@@ -87,6 +102,8 @@
 
   /* ---------- network ---------- */
   async function api(path, opts) {
+    opts = opts || {};
+    opts.headers = Object.assign({ 'x-owner': ownerKey }, opts.headers || {});
     var res = await fetch(path, opts);
     var body = null;
     try { body = await res.json(); } catch (e) { /* non-JSON error page */ }
@@ -114,6 +131,7 @@
       state.error = "Can't reach the ledger: " + err.message + ' Retrying every few seconds.';
     }
     render();
+    api('/api/showcase').then(function (sc) { state.showcase = sc; renderShowcase(); }).catch(function () { /* optional */ });
   }
 
   /* ---------- static parts, built once so typing is never interrupted ---------- */
@@ -124,15 +142,38 @@
   var form = h('form', { class: 'make', onsubmit: onMake },
     h('label', { for: 'promise-text' }, 'What should the agent promise?'),
     h('div', { class: 'make-row' }, input, makeBtn),
-    h('p', { class: 'hint' }, 'The agent reads this, picks its own times to check back, and acts at the deadline even if this page is closed.'),
+    h('p', { class: 'hint' }, 'The agent reads this, picks its own tool and its own times to check back, and acts at the deadline with this page closed. If it cannot do what you ask, it says so instead of promising.'),
     formError
   );
 
-  var banner = h('div', { class: 'preview-banner', hidden: true }, 'Preview mode: a scripted stand-in plays the agent. No model is called and the clock can be skipped forward.');
+  var banner = h('div', { class: 'preview-banner', hidden: true }, 'Preview mode: a scripted stand-in plays the model and tool servers. Nothing is sent anywhere and the clock can be skipped forward.');
   var topError = h('div', { class: 'alert', role: 'status', hidden: true });
   var traceBox = h('section', { class: 'trace', 'aria-labelledby': 'trace-h' });
   var spineBox = h('section', { class: 'spine', 'aria-labelledby': 'spine-h' });
   var detailBox = h('section', { class: 'detail', 'aria-labelledby': 'detail-h' });
+  var showcaseBox = h('section', { class: 'showcase', 'aria-labelledby': 'showcase-h', hidden: true });
+  var keyInput = h('input', { type: 'text', readonly: true, value: ownerKey, 'aria-label': 'Your private key', class: 'keyfield' });
+  var restoreInput = h('input', { type: 'text', 'aria-label': 'Key to use instead', placeholder: 'Paste a saved key', class: 'keyfield' });
+  var keyMsg = h('p', { class: 'hint', role: 'status' });
+  var keyPanel = h('details', { class: 'keybox' },
+    h('summary', null, 'Your private key'),
+    h('p', null, 'Your promises are private to this browser. This key is how the server knows they are yours, and it keeps only a fingerprint of it. If you clear this browser\'s data you lose access to your promises, unless you saved the key.'),
+    keyInput,
+    h('div', { class: 'key-actions' },
+      h('button', { class: 'quiet small', type: 'button', onclick: function () {
+        if (navigator.clipboard) navigator.clipboard.writeText(ownerKey).then(function () { keyMsg.textContent = 'Copied. Keep it somewhere only you can read.'; }, function () { keyInput.select(); keyMsg.textContent = 'Select the key above and copy it yourself.'; });
+        else { keyInput.select(); keyMsg.textContent = 'Select the key above and copy it yourself.'; }
+      } }, 'Copy key')),
+    h('label', { for: '' }, 'Use a different key'),
+    restoreInput,
+    h('div', { class: 'key-actions' },
+      h('button', { class: 'quiet small', type: 'button', onclick: function () {
+        var k = restoreInput.value.trim();
+        if (!KEY_RE.test(k)) { keyMsg.textContent = 'That is not a valid key. It should be 32 to 128 letters, numbers, dashes or underscores.'; return; }
+        try { localStorage.setItem('pl_owner', k); location.reload(); } catch (e) { keyMsg.textContent = 'This browser would not save the key. Allow site storage and try again.'; }
+      } }, 'Use this key')),
+    keyMsg
+  );
   var verifyResult = h('span', { class: 'verify-result', role: 'status' });
   var verifyBtn = h('button', { class: 'quiet small', type: 'button', onclick: onVerify }, 'Re-check every entry in this browser');
 
@@ -146,12 +187,132 @@
     form,
     traceBox,
     h('div', { class: 'board' }, spineBox, detailBox),
+    showcaseBox,
     h('footer', { class: 'notes' },
       h('div', { class: 'verify-row' }, verifyBtn, verifyResult),
       h('p', null, 'Each entry in the ledger contains the fingerprint of the one before it, so changing an old entry breaks every later one. The button above recomputes them here instead of trusting the server.'),
-      h('p', null, 'Messages in this demo go to a sandbox outbox. Nothing is emailed.')
+      keyPanel,
+      h('p', null, 'The demo outbox delivers to no one, and its receipts say so. Real tools (phone push, Telegram, email) send only after you hand over a key for that one promise.')
     )
   );
+
+  /* ---------- tools, keys and the optional vault ---------- */
+  function b64(buf) { return btoa(String.fromCharCode.apply(null, new Uint8Array(buf))); }
+  function unb64(t) { return Uint8Array.from(atob(t), function (c) { return c.charCodeAt(0); }).buffer; }
+  async function vaultKey(pass, salt) {
+    var base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: salt, iterations: 250000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  function vaultRaw() { try { return JSON.parse(localStorage.getItem('pl_vault') || 'null'); } catch (e) { return null; } }
+  async function vaultOpen(pass) {
+    var v = vaultRaw();
+    if (!v) return {};
+    try {
+      var key = await vaultKey(pass, unb64(v.salt));
+      var plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(v.iv) }, key, unb64(v.data));
+      return JSON.parse(new TextDecoder().decode(plain));
+    } catch (e) { throw new Error('That passphrase does not open the saved keys.'); }
+  }
+  async function vaultSave(pass, tool, values) {
+    var all = await vaultOpen(pass);
+    all[tool] = values;
+    var salt = crypto.getRandomValues(new Uint8Array(16));
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    var key = await vaultKey(pass, salt);
+    var data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, new TextEncoder().encode(JSON.stringify(all)));
+    try {
+      localStorage.setItem('pl_vault', JSON.stringify({ salt: b64(salt), iv: b64(iv), data: b64(data) }));
+      var names = Object.keys(all);
+      localStorage.setItem('pl_tools', JSON.stringify(names));
+    } catch (e) { throw new Error('This browser would not save the keys. Allow site storage and try again.'); }
+  }
+  function savedTools() { try { return JSON.parse(localStorage.getItem('pl_tools') || '[]'); } catch (e) { return []; } }
+
+  var dlg = h('dialog', { class: 'connect', 'aria-labelledby': 'connect-h' });
+  dlg.addEventListener('click', function (ev) { if (ev.target === dlg) dlg.close(); });
+  document.body.append(dlg);
+
+  function openConnect(p) {
+    var spec = state.tools && p.action && state.tools[p.action.kind];
+    if (!spec) return;
+    var err = h('div', { class: 'alert', role: 'alert', hidden: true });
+    var fail = function (m) { err.textContent = m; err.hidden = false; };
+    var inputs = {};
+    var fieldEls = spec.fields.map(function (f) {
+      var el = h('input', { type: f.secret ? 'password' : 'text', autocomplete: 'off', spellcheck: 'false', id: 'f-' + f.name, class: 'keyfield' });
+      inputs[f.name] = el;
+      return h('div', { class: 'field' }, h('label', { for: 'f-' + f.name }, f.label), el, h('p', { class: 'hint' }, f.help));
+    });
+    function collect() {
+      var values = {};
+      for (var i = 0; i < spec.fields.length; i++) {
+        var f = spec.fields[i], v = inputs[f.name].value.trim();
+        if (!v) { fail(f.label + ' is required.'); return null; }
+        if (!new RegExp(f.pattern).test(v)) { fail(f.label + ' does not look right.'); return null; }
+        values[f.name] = v;
+      }
+      return values;
+    }
+    async function send(values, btn) {
+      btn.disabled = true;
+      try {
+        await api('/api/promises/' + encodeURIComponent(p.id) + '/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tool: p.action.kind, mode: 'escrow', secret: values }) });
+        dlg.close();
+        await refresh();
+      } catch (e) { fail(e.message); btn.disabled = false; }
+    }
+    var remember = h('input', { type: 'checkbox', id: 'remember' });
+    var pass = h('input', { type: 'password', id: 'pass', autocomplete: 'off', class: 'keyfield', placeholder: 'Passphrase for this browser' });
+    var go = h('button', { type: 'button' }, 'Hand over for this promise');
+    go.addEventListener('click', async function () {
+      err.hidden = true;
+      var values = collect(); if (!values) return;
+      if (remember.checked) {
+        if (pass.value.length < 8) return fail('Use a passphrase of at least 8 characters to save keys in this browser.');
+        try { await vaultSave(pass.value, p.action.kind, values); } catch (e) { return fail(e.message); }
+      }
+      send(values, go);
+    });
+    var saved = savedTools().indexOf(p.action.kind) >= 0;
+    var unlockPass = h('input', { type: 'password', id: 'unlock', autocomplete: 'off', class: 'keyfield', placeholder: 'Passphrase' });
+    var unlockBtn = h('button', { class: 'quiet', type: 'button' }, 'Use the saved key');
+    unlockBtn.addEventListener('click', async function () {
+      err.hidden = true;
+      try {
+        var all = await vaultOpen(unlockPass.value);
+        if (!all[p.action.kind]) return fail('No saved key for ' + spec.label + '.');
+        send(all[p.action.kind], unlockBtn);
+      } catch (e) { fail(e.message); }
+    });
+    var body = [
+      h('h2', { id: 'connect-h' }, 'Hand over your ' + spec.label + ' key'),
+      h('p', null, 'This promise has to be kept while this page is closed, so the server needs the key for it. '),
+      h('div', { class: 'safety' },
+        h('strong', null, 'How safe is that?'),
+        h('ul', null,
+          h('li', null, 'The server seals the key (AES-256-GCM) before storing it, tied to this one promise and your private key.'),
+          h('li', null, 'It is used once, at the deadline, then deleted. It also expires on its own a day after the deadline, and you can take it back at any time.'),
+          h('li', null, 'It never appears in the ledger, the logs, an API response, or anything the model reads.'),
+          h('li', null, 'The code is public, so you can check all of that. It does not protect you from whoever runs the server while the key is held, so use a key that can only do this job, and revoke it afterwards.'))),
+    ];
+    if (saved) body.push(h('div', { class: 'field' }, h('label', { for: 'unlock' }, 'You saved a ' + spec.label + ' key in this browser'), unlockPass, h('div', { class: 'key-actions' }, unlockBtn)), h('p', { class: 'hint' }, 'Or enter a new one:'));
+    body.push.apply(body, fieldEls);
+    body.push(
+      h('div', { class: 'field check' }, remember, h('label', { for: 'remember' }, 'Save this key in this browser, encrypted with a passphrase'), pass),
+      err,
+      h('div', { class: 'key-actions' }, go, h('button', { class: 'quiet', type: 'button', onclick: function () { dlg.close(); } }, 'Not now'))
+    );
+    if (!state.serverHeldKeys) { body = [h('h2', { id: 'connect-h' }, 'This server cannot hold keys'), h('p', null, 'The person running it has not set ESCROW_SECRET, so real tools cannot be used while you are away.'), h('button', { class: 'quiet', type: 'button', onclick: function () { dlg.close(); } }, 'Close')]; }
+    dlg.replaceChildren.apply(dlg, body);
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+  }
+
+  async function onRevoke(p) {
+    try {
+      await api('/api/promises/' + encodeURIComponent(p.id) + '/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tool: p.action.kind, mode: 'revoke' }) });
+      await refresh();
+    } catch (e) { state.error = e.message; render(); }
+  }
 
   /* ---------- actions ---------- */
   async function onMake(ev) {
@@ -165,6 +326,7 @@
       input.value = '';
       state.selected = out.commitment.id;
       await refresh();
+      if (out.commitment.status === 'needs_setup') openConnect(out.commitment);
     } catch (err) {
       showFormError(err.message);
     } finally {
@@ -251,6 +413,7 @@
     }
     if (p.status === 'dropped') return (p.result && p.result.reason) || 'No longer needed.';
     if (p.status === 'failed') return 'Error: ' + ((p.result && p.result.error) || 'unknown');
+    if (p.status === 'needs_setup') return 'Needs your ' + ((p.needs && p.needs.label) || 'tool') + ' key before ' + dayTime(p.dueAt) + ', or it cannot be kept.';
     var left = p.dueAt - now();
     return left > 0 ? 'Due ' + dayTime(p.dueAt) + ', in ' + span(left) : 'Due now, waiting for the next wake-up';
   }
@@ -278,7 +441,7 @@
   }
 
   /* ---------- the detail ---------- */
-  var STEP = { promised: 'Promise made', decision: 'Woke up', at_risk: 'Flagged as at risk', retry: 'Retrying', dropped: 'Dropped', failed: 'Gave up', receipt: 'Done', duplicate_suppressed: 'Duplicate prevented', engine_error: 'Internal error' };
+  var STEP = { connected: 'Connection', promised: 'Promise made', decision: 'Woke up', at_risk: 'Flagged as at risk', retry: 'Retrying', dropped: 'Dropped', failed: 'Gave up', receipt: 'Done', duplicate_suppressed: 'Duplicate prevented', engine_error: 'Internal error' };
   function describe(e) {
     var d = e.data || {};
     if (e.type === 'promised') return d.note || 'The agent planned its wake-ups.';
@@ -307,7 +470,15 @@
           return h('li', null, h('span', { class: 'tick ' + (w.kind === 'deadline' ? 'deadline ' : '') + (w.status === 'done' ? 'done' : '') }), w.kind === 'deadline' ? 'Deadline' : 'Check', ' at ' + dayTime(w.wakeAt), h('span', { class: 'row-meta' }, w.status === 'done' ? 'done' : 'pending'));
         }))),
     ];
-    if (receipt) kids.push(h('div', { class: 'receipt' }, 'Receipt: sent to ' + (receipt.data.receipt && receipt.data.receipt.to) + ' at ' + clock(receipt.data.firedAt) + ' (' + ((receipt.data.receipt && receipt.data.receipt.mode) || '') + ', id ' + ((receipt.data.receipt && receipt.data.receipt.id) || '') + ').'));
+    if (receipt) {
+      var rc = receipt.data.receipt || {};
+      kids.push(h('div', { class: 'receipt' }, rc.delivered === false
+        ? 'Receipt: written to the demo outbox at ' + clock(receipt.data.firedAt) + '. It was delivered to no one (id ' + (rc.id || '') + ').'
+        : 'Receipt: sent to ' + (rc.to || '') + ' at ' + clock(receipt.data.firedAt) + ' (' + (rc.mode || '') + ', id ' + (rc.id || '') + ').'));
+    }
+    var spec = state.tools && p.action && state.tools[p.action.kind];
+    if (p.status === 'needs_setup' && spec) kids.push(h('div', null, h('button', { type: 'button', onclick: function () { openConnect(p); } }, 'Hand over the ' + spec.label + ' key'), h('p', { class: 'hint' }, 'Without it the agent cannot keep this promise while you are away, and it will say so at the deadline.')));
+    if (isOpen(p) && p.connection && p.connection.mode === 'escrow') kids.push(h('div', null, h('button', { class: 'quiet small', type: 'button', onclick: function () { onRevoke(p); } }, 'Take the key back from the server'), h('p', { class: 'hint' }, 'The server deletes its copy now. The promise then needs a key again.')));
     if (isOpen(p) && from) kids.push(h('div', null, h('button', { class: 'quiet small', type: 'button', onclick: function () { onReply(from); } }, 'Pretend ' + from + ' replied'), h('p', { class: 'hint' }, 'Sandbox only. At the next wake-up the agent should see the reply and drop the promise.')));
     kids.push(h('div', null, h('h3', null, 'What the agent decided'),
       h('ol', { class: 'log-list' }, log.map(function (e) {
@@ -317,18 +488,37 @@
     detailBox.replaceChildren.apply(detailBox, kids);
   }
 
+  function renderShowcase() {
+    var sc = state.showcase;
+    if (!sc || !sc.promises || !sc.promises.length) { showcaseBox.hidden = true; return; }
+    showcaseBox.hidden = false;
+    var kids = [
+      h('h2', { id: 'showcase-h' }, 'Promises the builder is keeping'),
+      h('p', { class: 'hint spine-key' }, 'Anyone can watch these. They were set up in advance and run on the same heartbeat as yours. ' + (sc.chain && sc.chain.ok ? 'Their ledger is intact (' + sc.chain.length + ' entries).' : 'Their ledger could not be verified.'))
+    ];
+    sc.promises.forEach(function (p) {
+      kids.push(h('div', { class: 'row-btn static st-' + cls(p.status) },
+        h('div', { class: 'row-top' }, h('span', { class: 'row-title' }, p.title), h('span', { class: 'chip ' + cls(p.status) }, LABEL[p.status] || p.status)),
+        h('div', { class: 'row-meta' }, rowMeta(p), wakeTicks(p))
+      ));
+    });
+    showcaseBox.replaceChildren.apply(showcaseBox, kids);
+  }
+
   function render() {
     topError.hidden = !state.error;
     topError.textContent = state.error || '';
     renderTrace();
     renderSpine();
     renderDetail();
+    renderShowcase();
   }
 
   fetch('/api/mode').then(function (r) { return r.ok ? r.json() : null; }).then(function (m) { if (m && m.preview) { state.preview = true; banner.hidden = false; } }).catch(function () { /* no mode route in production */ });
 
+  api('/api/tools').then(function (t) { state.tools = t.tools; state.serverHeldKeys = t.serverHeldKeys; render(); }).catch(function () { /* the interface still works without it */ });
   render();
   refresh();
   setInterval(refresh, 4000);
-  setInterval(function () { renderSpine(); }, 1000);
+  setInterval(function () { renderSpine(); renderShowcase(); }, 1000);
 })();
