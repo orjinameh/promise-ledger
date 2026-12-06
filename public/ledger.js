@@ -212,7 +212,7 @@
       h('div', { class: 'verify-row' }, verifyBtn, verifyResult),
       h('p', null, 'Each entry in the ledger contains the fingerprint of the one before it, so changing an old entry breaks every later one. The button above recomputes them here instead of trusting the server.'),
       keyPanel,
-      h('p', null, 'The demo outbox delivers to no one, and its receipts say so. Real tools (phone push, Telegram, email) send only after you hand over a key for that one promise.')
+      h('p', null, 'The demo outbox delivers to no one, and its receipts say so. Real tools (phone push, Telegram, email) send only after you hand over a key for that one promise.'), state.build ? h('p', { class: 'hint' }, 'Running commit ' + state.build + '. Compare it with the latest commit in the repository.') : null
     )
   );
 
@@ -316,7 +316,8 @@
           h('li', null, 'The server seals the key (AES-256-GCM) before storing it, tied to this one promise and your private key.'),
           h('li', null, 'It is used once, at the deadline, then deleted. It also expires on its own a day after the deadline, and you can take it back at any time.'),
           h('li', null, 'It never appears in the ledger, the logs, an API response, or anything the model reads.'),
-          h('li', null, 'The code is public, so you can check all of that. It does not protect you from whoever runs the server while the key is held, so use a key that can only do this job, and revoke it afterwards.'))),
+          h('li', null, 'The code is public, so you can read exactly what it does. What it cannot prove is that the live server runs that code, or that nobody can read the database or settings while a key is held. The commit shown at the bottom of this page tells you which version is running.'),
+          h('li', null, 'So give it the least you can: a throwaway or test account, or a key that can only do this one job, and revoke it as soon as the promise ends.'))),
     ];
     if (saved) body.push(h('div', { class: 'field' }, h('label', { for: 'unlock' }, 'You saved a ' + spec.label + ' key in this browser'), unlockPass, h('div', { class: 'key-actions' }, unlockBtn)), h('p', { class: 'hint' }, 'Or enter a new one:'));
     body.push.apply(body, fieldEls);
@@ -470,9 +471,11 @@
   function fixFor(p) {
     var e = String((p.result && p.result.error) || '');
     var tool = p.action && p.action.kind;
-    if (/not verified|domain is not|verify your domain/i.test(e)) return ['The From address must be on a domain you verified in Resend (resend.com/domains). Free-mail addresses such as gmail.com or icloud.com are refused.', 'For a quick test with no domain, use onboarding@resend.dev as the From address. Resend only lets that send to the email you signed up with.', 'Then make the promise again and hand over the key with the corrected From address.'];
-    if (/only send testing emails|your own email/i.test(e)) return ['Resend\'s test sender only delivers to the email you signed up with. Put that address in the promise, or verify your own domain.', 'Then make the promise again.'];
-    if (/HTTP 401|HTTP 403|unauthori|invalid api key|api key/i.test(e)) return ['The service rejected the key. Check it is correct, still active, and allowed to send.', 'Make the promise again and hand over a fresh key.'];
+    if (/rejected the login/i.test(e)) return ['Gmail, Yahoo, iCloud and Zoho need an app password, not your normal password.', 'For Gmail: turn on 2-Step Verification, then create an app password in your Google Account security settings and use the 16 letters it shows.', 'Make the promise again and hand over the new app password.'];
+    if (/refused the recipient|valid recipient/i.test(e)) return ['The mail server refused the address the email was going to. Check the address in your promise for typos.', 'Then make the promise again.'];
+    if (/nodemailer/i.test(e)) return ['The server this app runs on is missing its email package. If you run this app, run npm install and redeploy.'];
+    if (/could not be reached|HTTP 5\d\d/i.test(e)) return ['The service could not be reached. This is usually temporary.', 'Make the promise again in a minute.'];
+    if (/HTTP 401|HTTP 403|unauthori|invalid api key/i.test(e)) return ['The service rejected the key. Check it is correct, still active, and allowed to send.', 'Make the promise again and hand over a fresh key.'];
     if (/chat not found|bot was blocked|forbidden/i.test(e)) return ['Open your bot in Telegram and press Start, so it is allowed to message you.', 'Check the chat ID is the number of that chat.', 'Then make the promise again.'];
     if (/never connected|never provided|was not connected/i.test(e)) return ['No key was handed over before the deadline, so the agent could not act.', 'Make the promise again and hand over the key when asked.'];
     if (/timed out|network|fetch|ENOTFOUND|ECONN/i.test(e)) return ['The service could not be reached. This is usually temporary.', 'Make the promise again in a minute.'];
@@ -559,7 +562,7 @@
 
   fetch('/api/mode').then(function (r) { return r.ok ? r.json() : null; }).then(function (m) { if (m && m.preview) { state.preview = true; banner.hidden = false; } }).catch(function () { /* no mode route in production */ });
 
-  api('/api/tools').then(function (t) { state.tools = t.tools; state.serverHeldKeys = t.serverHeldKeys; render(); }).catch(function () { /* the interface still works without it */ });
+  api('/api/tools').then(function (t) { state.tools = t.tools; state.serverHeldKeys = t.serverHeldKeys; state.build = t.build || null; render(); }).catch(function () { /* the interface still works without it */ });
   render();
   refresh();
   setInterval(refresh, 4000);

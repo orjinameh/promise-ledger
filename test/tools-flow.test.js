@@ -12,7 +12,7 @@ const T0 = Date.UTC(2026, 11, 10, 9, 0, 0);
 const MIN = 60_000;
 const ESCROW = 'e'.repeat(40);
 const TOKEN = '123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ_-01234';
-const KEY = 're_abcdef123456';
+const KEY = 'abcd efgh ijkl mnop';
 const OWNER = 'owner-1';
 
 // Scripted endpoint for the MODEL. Also records every request so tests can inspect prompts.
@@ -44,7 +44,7 @@ function build({ replies, toolHandler = () => ({ body: { ok: true, result: { mes
   const llm = createLlm({ baseUrl: 'https://gw.example/v1', apiKey: 'k', model: 'm', fetchImpl: scriptedModel(replies, modelLog) });
   const store = new MemoryStore();
   const mail = new SandboxMail();
-  const agent = createAgent({ llm, mail, store, escrowSecret: escrow, fetchImpl: toolNet(toolHandler, toolCalls) });
+  const agent = createAgent({ llm, mail, store, escrowSecret: escrow, fetchImpl: toolNet(toolHandler, toolCalls), createTransport: (o) => ({ verify: async () => true, sendMail: async () => ({ messageId: '<t@g>', rejected: [] }), close() {} }) });
   return { agent, store, mail, modelLog, toolCalls };
 }
 const make = (b, text, _unused, now = T0) => createCommitment(b.store, b.agent, { text, now, owner: OWNER });
@@ -61,8 +61,8 @@ test('the model is shown the tool catalog, and nothing secret', async () => {
   await make(b, 'ping me on telegram in 10 minutes');
   const sent = JSON.stringify(b.modelLog[0]);
   const user = JSON.parse(b.modelLog[0].messages[1].content);
-  assert.deepEqual(user.tools.map((t) => t.name), ['sandbox_outbox', 'ntfy_push', 'telegram_message', 'resend_email']);
-  assert.ok(!sent.includes('botToken') && !sent.includes('apiKey'));
+  assert.deepEqual(user.tools.map((t) => t.name), ['sandbox_outbox', 'ntfy_push', 'telegram_message', 'smtp_email']);
+  assert.ok(!sent.includes('botToken') && !sent.includes('password'));
 });
 
 test('when the server cannot hold keys, real tools are not offered and choosing one is refused', async () => {
@@ -92,11 +92,11 @@ test('a tool that is not connected makes the promise "needs setup", and says wha
 });
 
 test('a real tool always asks for a key to be handed over, because the server must be able to act alone', async () => {
-  const reply = planReply({ action: { kind: 'resend_email', to: 'prof@uni.edu', subject: 'Draft', body: 'Attached.' } });
+  const reply = planReply({ action: { kind: 'smtp_email', to: 'prof@uni.edu', subject: 'Draft', body: 'Attached.' } });
   const b = build({ replies: [reply] });
   const r = await make(b, 'email prof@uni.edu the draft');
   assert.equal(r.commitment.status, 'needs_setup');
-  assert.equal(r.commitment.needs.tool, 'resend_email');
+  assert.equal(r.commitment.needs.tool, 'smtp_email');
 });
 
 test('the demo outbox needs nothing and says so in its receipt', async () => {
@@ -171,7 +171,7 @@ test('when the tool refuses, the promise retries then fails, the error hides the
 });
 
 test('an expired or missing grant fails the promise honestly instead of retrying forever', async () => {
-  const b = build({ replies: [planReply({ action: { kind: 'resend_email', to: 'prof@uni.edu', subject: 's', body: 'b' } }), { action: 'wait' }, { action: 'execute' }] });
+  const b = build({ replies: [planReply({ action: { kind: 'smtp_email', to: 'prof@uni.edu', subject: 's', body: 'b' } }), { action: 'wait' }, { action: 'execute' }] });
   const r = await make(b, 'email prof@uni.edu', []);
   // pretend the owner connected it (the API's job); no grant exists
   await connect(b, r.commitment.id);

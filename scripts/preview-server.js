@@ -41,7 +41,7 @@ const fakeModel = async (_url, init) => {
     if (/flight|book|pay/i.test(text)) out = { cannot: 'None of my tools can book or pay for anything.' };
     else if (/unless|replie/i.test(text)) out = { cannot: 'I cannot see anyone\'s inbox, so I cannot make a promise depend on a reply.' };
     else {
-      const kind = /telegram/i.test(text) ? 'telegram_message' : /push|ntfy|phone/i.test(text) ? 'ntfy_push' : /demo|outbox|sandbox/i.test(text) ? 'sandbox_outbox' : /email|mail/i.test(text) ? 'resend_email' : 'sandbox_outbox';
+      const kind = /telegram/i.test(text) ? 'telegram_message' : /push|ntfy|phone/i.test(text) ? 'ntfy_push' : /demo|outbox|sandbox/i.test(text) ? 'sandbox_outbox' : /email|mail/i.test(text) ? 'smtp_email' : 'sandbox_outbox';
       out = {
         title: text.length > 60 ? text.slice(0, 57) + '...' : text,
         dueInSeconds: span / 1000,
@@ -58,15 +58,18 @@ const fakeModel = async (_url, init) => {
 };
 const fakeNet = async (url, init) => {
   toolCalls.push({ url: String(url).replace(/bot[^/]+/, 'bot<hidden>'), at: now() });
-  if (/resend/.test(url) && String(init.body).includes('unverified.test')) {
-    return { ok: false, status: 403, text: async () => JSON.stringify({ message: 'The unverified.test domain is not verified. Please, add and verify your domain on https://resend.com/domains' }) };
-  }
   const body = /telegram/.test(url) ? { ok: true, result: { message_id: 1 } } : { id: 'preview-' + toolCalls.length };
   return { ok: true, status: 200, text: async () => JSON.stringify(body) };
 };
 const llm = createLlm({ baseUrl: 'https://preview.invalid/v1', apiKey: 'preview', model: 'scripted', fetchImpl: fakeModel });
 const ESCROW = process.env.ESCROW_SECRET || 'preview-escrow-secret-preview-escrow-secret';
-const agent = createAgent({ llm, mail, store, escrowSecret: ESCROW, fetchImpl: fakeNet, timezone: 'UTC' });
+// A stand-in for the mail server: logins fail for addresses containing "badauth", sending fails for "sendfail", nothing is ever sent.
+const fakeTransport = (opts) => ({
+  verify: async () => { if (String(opts.auth.user).includes('badauth')) throw Object.assign(new Error('535 bad login'), { code: 'EAUTH' }); return true; },
+  sendMail: async () => { if (String(opts.auth.user).includes('sendfail')) throw Object.assign(new Error('535 login revoked'), { code: 'EAUTH' }); toolCalls.push({ url: `smtp://${opts.host}:${opts.port}`, at: now() }); return { messageId: `<preview-${toolCalls.length}@preview>`, rejected: [] }; },
+  close() {},
+});
+const agent = createAgent({ llm, mail, store, escrowSecret: ESCROW, fetchImpl: fakeNet, createTransport: fakeTransport, timezone: 'UTC' });
 
 const ctx = { store, mail, agent, now, config: { tickSecret: SECRET, maxPromisesPerHour: 1000, escrowSecret: ESCROW, adminSecret: 'preview-admin-secret-preview-admin-secret' } };
 const h = makeHandlers(async () => ctx);

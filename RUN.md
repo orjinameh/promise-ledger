@@ -42,11 +42,12 @@ In production, an external scheduler calls the same URL every minute.
 - For UI problems: a screenshot plus any red text in the browser console.
 
 ## Real tools
-Phone push, Telegram and email only send after you hand the server a key for that one promise (a dialog opens when the agent picks one).
+Phone push, Telegram and email (Gmail, Yahoo, iCloud or Zoho with an app password) only send after you hand the server a key for that one promise (a dialog opens when the agent picks one).
 To test without spending anything, use a throwaway Telegram bot or an ntfy topic you make up.
 
 ## Known unverified
 - Next.js itself (I could not install it where this was written).
 - MongoDB store and mail (written, never run against a real server).
 - Real model behaviour on the planning and wake-up prompts.
-- Whether Telegram, ntfy and Resend accept the server's calls as written, and whether Resend honours the Idempotency-Key header.
+- Whether Telegram, ntfy and your mail provider accept the server's calls as written. Email is sent over SMTP with an app password, which has no idempotency key, so a crash between sending and recording could in theory send twice.
+- Email needs `npm install` (it uses nodemailer). Vercel allows outbound SMTP on ports 465 and 587; some hosts block them.
